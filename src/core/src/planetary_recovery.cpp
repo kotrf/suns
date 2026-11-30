@@ -77,26 +77,35 @@ std::optional<PlanetAftermathObservation> known_planet_aftermath(const GameState
 }
 void observe_planetary_aftermath(GameState& s, std::uint64_t turn, FleetId onlyFleet)
 {
-    // Select one real receiver per planet/year, in stable ID order. A faster
-    // connected observer wins; identical estimates still refresh their date.
+    // Choose the earliest delivery, with fleet IDs breaking ties.
     for(auto& player:s.players) for(const auto& p:s.planets) {
         if(p.owner==player.id) continue;
         if(!p.aftermathKnownLocally || !p.warDamage.lastBombardmentTurn) continue;
         const auto* star=find_star(s,p.star); if(!star) continue;
-        const Fleet* best=nullptr; std::uint64_t delay=kAwaitingTransmission;
+        const Fleet* best=nullptr; std::uint64_t deliveryTurn=kAwaitingTransmission;
         for(const auto& f:s.fleets) {
             if((onlyFleet && f.id != onlyFleet) || f.owner!=player.id || !same_position(f.position,star->position)
                 || !fleet_has_scanner(s,f) || !fleet_active_sensors(f,turn)
                 || sensor_interference(s,player.id,f.position,turn)>=0.5) continue;
             const auto candidate=fleet_report_delivery_turn(s,player.id,f.position,turn,f.id);
-            if(!best || std::tie(candidate,f.id)<std::tie(delay,best->id)) { best=&f; delay=candidate; }
+            if(!best || std::tie(candidate,f.id)<std::tie(deliveryTurn,best->id)) { best=&f; deliveryTurn=candidate; }
         }
         if(!best) continue;
-        if(std::any_of(player.pendingPlayerReports.begin(),player.pendingPlayerReports.end(),[&](const auto& r) {
-            return r.aftermath && r.planet==p.id && r.observedTurn==turn;
+        const auto estimate = observe_planet_aftermath(p, false, turn);
+        const auto sameEstimate = [&](const PendingPlayerReport& report) {
+            return report.observedTurn == turn && report.aftermath
+                && same_aftermath_estimate(*report.aftermath, estimate);
+        };
+        auto& reports = player.pendingPlayerReports;
+        if (std::any_of(reports.begin(), reports.end(), [&](const auto& report) {
+            return sameEstimate(report) && std::tie(report.deliveryTurn, report.fleet) <= std::tie(deliveryTurn, best->id);
         })) continue;
+        // Keep dedicated bombardment and production reports for their own events.
+        std::erase_if(reports, [&](const auto& report) {
+            return report.kind == PlayerReportKind::PlanetaryAftermath && sameEstimate(report);
+        });
         queue_player_report(s,player.id,PlayerReportKind::PlanetaryAftermath,best->position,turn,p.star,p.id,best->id);
-        player.pendingPlayerReports.back().aftermath=observe_planet_aftermath(p,false,turn);
+        reports.back().aftermath = estimate;
     }
 }
 } // namespace suns

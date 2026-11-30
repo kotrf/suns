@@ -50,8 +50,10 @@ Bombardment reports carry a frozen aftermath snapshot: exact for the owner at
 observation time, estimated for the attacker. Other active scanner fleets can
 measure aftermath while in orbit; passive, off-orbit and heavily jammed
 (interference at least 50%) observers cannot. Only planets with actual bombardment
-history produce these measurements. The fastest real receiver wins each
-planet/year, with stable fleet-ID tie-breaking.
+history produce these measurements. When receivers make the same estimate in a
+given year, the earliest delivery takes precedence, with fleet IDs breaking
+ties. A connected scanner can deliver the estimate even after a silent ship
+recorded it.
 
 Foreign ruins use 5-installation intervals and contamination uses 10-point
 intervals, bounded at 100; zero is reported as zero. These are deterministic
