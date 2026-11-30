@@ -368,6 +368,59 @@ void scan_once_uses_the_gate_entrance()
     assert(contact.sensor == ContactSensor::Active && contact.observedTurn == 14);
 }
 
+void connected_scout_reports_aftermath_after_a_quiet_gate_scan()
+{
+    const Position entrance{20, 0}, exit{120, 0};
+    auto state = gate_world(entrance, exit);
+    state.turn = 10;
+    state.players.push_back({2, "Defender"});
+    state.stars.push_back({2, "Bombarded system", entrance});
+    state.planets.push_back({2, 2, "Bombarded world", 50, 2, 10'000});
+    state.planets.back().warDamage.lastBombardmentTurn = state.turn;
+    state.planets.back().warDamage.contamination = 37;
+    const auto design = state.nextShipDesignId++;
+    state.shipDesigns.push_back({design, 1, "Aftermath scout", ShipHullType::Scout, {C::QuickJump5, C::RhinoScanner}});
+    auto& scanner = state.fleets[1];
+    scanner.design = design;
+    scanner.ships = {{design, 1}};
+    scanner.electronics = {EmissionMode::RadioSilence, 30};
+    initialize_initial_fleet_telemetry(scanner, state.turn);
+    scanner.telemetry.electronics = scanner.electronics;
+    auto connected = scanner;
+    connected.id = state.nextFleetId++;
+    connected.electronics = {};
+    connected.telemetry.electronics = connected.electronics;
+
+    const MoveFleetOrder scan{2, entrance, 2, {FleetArrivalActionKind::ScanOnce}};
+    const MobileGateOrder jump{2, {{0, 1, entrance}, {0, 3, exit}}};
+    const TurnProcessor processor;
+    const auto quietOnly = processor.process(state, {{1, {scan, jump}}});
+    const auto* quietTraveler = find_service_fleet(quietOnly, 2);
+    assert(quietTraveler && quietTraveler->position == exit);
+    const auto held = [](const auto& report) {
+        return report.kind == PlayerReportKind::PlanetaryAftermath && report.planet == 2
+            && report.observedTurn == 11 && report.transmissionFleet == 2
+            && report.deliveryTurn == kAwaitingTransmission;
+    };
+    const auto& quietPlayer = quietOnly.players[0];
+    assert(quietPlayer.planetaryAftermath.empty());
+    assert(std::any_of(quietPlayer.pendingPlayerReports.begin(), quietPlayer.pendingPlayerReports.end(), held));
+
+    state.fleets.push_back(connected);
+    const auto result = processor.process_with_events(state, {{1, {scan, jump}}});
+    const auto* traveler = find_service_fleet(result.state, 2);
+    assert(traveler && traveler->position == exit);
+    const auto report = std::find_if(result.events.begin(), result.events.end(), [](const auto& event) {
+        return event.kind == GameEventKind::PlanetaryAftermath && event.recipient == 1 && event.planet == 2;
+    });
+    assert(report != result.events.end() && report->fleet == connected.id && report->observedTurn == 11);
+    assert(report->aftermath && report->aftermath->receivedTurn == 11);
+    assert(report->aftermath->contaminationMinimum == 30 && report->aftermath->contaminationMaximum == 39);
+    const auto& player = result.state.players[0];
+    assert(player.planetaryAftermath.size() == 1 && player.planetaryAftermath.front() == *report->aftermath);
+    assert(std::none_of(player.pendingPlayerReports.begin(), player.pendingPlayerReports.end(), held));
+}
+
 void delayed_gate_order_blocks_reorganization_in_planning_and_on_host()
 {
     auto s = gate_world({900, 0}, {1000, 0});
@@ -410,6 +463,7 @@ int main()
     expedition_and_orbital_gates();
     expedition_gate_command_delivery();
     scan_once_uses_the_gate_entrance();
+    connected_scout_reports_aftermath_after_a_quiet_gate_scan();
     delayed_gate_order_blocks_reorganization_in_planning_and_on_host();
     std::cout << "mobile base tests passed\n";
 }
