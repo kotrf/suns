@@ -266,7 +266,7 @@ private:
     void connectToNetworkHost();
     void refreshNetworkControls();
     void showNetworkStatus();
-    void openNetworkTurn();
+    void openNetworkTurn(bool joining = false);
     void submitNetworkOrders();
     bool preserveNetworkDraft();
     bool leaveNetworkGame();

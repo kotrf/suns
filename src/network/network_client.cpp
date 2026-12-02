@@ -79,6 +79,7 @@ QString NetworkClient::connectToHost(const QString& address, const QString& invi
     status_.reset();
     downloadedTurn_.reset();
     openedYear_ = 0;
+    reloadRequested_ = false;
     error_.clear();
     address_ = url;
     invitation_ = code;
@@ -86,7 +87,7 @@ QString NetworkClient::connectToHost(const QString& address, const QString& invi
     return {};
 }
 
-QString NetworkClient::submit(const TurnOrderFileData& packet)
+QString NetworkClient::submit(TurnOrderFileData packet, std::uint32_t baseRevision)
 {
     if (!status_ || !status_->acceptingOrders || status_->year != packet.turn
         || status_->campaign != packet.campaignId || status_->player != packet.orders.player)
@@ -95,10 +96,13 @@ QString NetworkClient::submit(const TurnOrderFileData& packet)
     QByteArray bytes;
     QBuffer device(&bytes);
     QString error;
+    // The wire packet stays unchanged on a retry after a receipt, even
+    // though the saved draft's base revision may have been updated.
+    packet.networkOrdersRevision.reset();
     if (!device.open(QIODevice::WriteOnly) || !write_turn_orders(device, packet, error)) return error;
     if (bytes.size() > kMaxNetworkOrderBytes) return "Your order packet exceeds the host's size limit.";
     cancelRequest();
-    request(Request::Orders, bytes);
+    request(Request::Orders, bytes, baseRevision);
     emit changed();
     return {};
 }
@@ -108,15 +112,17 @@ bool NetworkClient::submitting() const
     return reply_ && operation_ == Request::Orders;
 }
 
-const SaveGameData* NetworkClient::availableTurn() const
+const NetworkTurnSnapshot* NetworkClient::availableTurn() const
 {
-    return downloadedTurn_ && status_ && downloadedTurn_->state.turn == status_->year ? &*downloadedTurn_ : nullptr;
+    return downloadedTurn_ && status_ && downloadedTurn_->save.state.turn == status_->year
+        && downloadedTurn_->ordersRevision == status_->ordersRevision ? &*downloadedTurn_ : nullptr;
 }
 
-std::optional<SaveGameData> NetworkClient::openAvailableTurn()
+std::optional<NetworkTurnSnapshot> NetworkClient::openAvailableTurn()
 {
     if (!availableTurn()) return {};
-    openedYear_ = downloadedTurn_->state.turn;
+    openedYear_ = downloadedTurn_->save.state.turn;
+    reloadRequested_ = false;
     auto result = std::move(downloadedTurn_);
     downloadedTurn_.reset();
     if (!poll_.isActive()) poll_.start();
@@ -128,7 +134,17 @@ void NetworkClient::refresh()
     if (!reply_ && !address_.isEmpty()) request(Request::Status);
 }
 
-void NetworkClient::request(Request operation, const QByteArray& orders)
+void NetworkClient::reloadTurn()
+{
+    if (!status_ || submitting()) return;
+    cancelRequest();
+    downloadedTurn_.reset();
+    reloadRequested_ = true;
+    request(Request::Turn);
+    emit changed();
+}
+
+void NetworkClient::request(Request operation, const QByteArray& orders, std::uint32_t baseRevision)
 {
     operation_ = operation;
     response_.clear();
@@ -145,7 +161,7 @@ void NetworkClient::request(Request operation, const QByteArray& orders)
     request.setRawHeader("Authorization", "Bearer " + invitation_);
     if (operation == Request::Orders) {
         request.setHeader(QNetworkRequest::ContentTypeHeader, kBinaryContentType);
-        request.setRawHeader(kOrdersRevisionHeader, QByteArray::number(status_->ordersRevision));
+        request.setRawHeader(kOrdersRevisionHeader, QByteArray::number(baseRevision));
         reply_ = manager_.put(request, orders);
     } else {
         reply_ = manager_.get(request);
@@ -191,7 +207,9 @@ bool NetworkClient::applyStatus(const QJsonObject& values)
         return false;
     }
     status_ = std::move(incoming);
-    if (downloadedTurn_ && downloadedTurn_->state.turn < status_->year) downloadedTurn_.reset();
+    if (downloadedTurn_ && std::pair{downloadedTurn_->save.state.turn, downloadedTurn_->ordersRevision}
+            < std::pair{status_->year, status_->ordersRevision})
+        downloadedTurn_.reset();
     return true;
 }
 
@@ -206,6 +224,7 @@ void NetworkClient::finish()
     const auto code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     error_.clear();
     QDateTime receivedAt;
+    quint32 acceptedRevision{};
     if (responseTooLarge_) {
         error_ = "The host's response exceeds the size limit.";
     } else if (code != 200 || reply->error() != QNetworkReply::NoError) {
@@ -219,25 +238,32 @@ void NetworkClient::finish()
     } else if (completed == Request::Turn) {
         QBuffer device(&response_);
         SaveGameData save;
-        if (device.open(QIODevice::ReadOnly) && read_save_game(device, save, error_)) {
+        bool hasRevision{};
+        const auto revision = reply->rawHeader(kOrdersRevisionHeader).toUInt(&hasRevision);
+        if (!hasRevision) {
+            error_ = "The host did not send a turn revision. Use a compatible host and client.";
+        } else if (device.open(QIODevice::ReadOnly) && read_save_game(device, save, error_)) {
             if (!status_ || save.mode != SessionMode::PlayerTurn || save.campaignId != status_->campaign
                 || save.pendingOrders.player != status_->player || save.state.turn < status_->year)
                 error_ = "The host returned a turn for a different campaign, player, or year.";
-            else downloadedTurn_ = std::move(save);
+            else downloadedTurn_ = NetworkTurnSnapshot{std::move(save), revision};
         }
     } else {
         const auto values = QJsonDocument::fromJson(response_).object();
         if (completed == Request::Status) applyStatus(values);
         else if (applyStatus(values.value("status").toObject())) {
             receivedAt = QDateTime::fromString(values.value("receivedAt").toString(), Qt::ISODateWithMs);
-            if (!receivedAt.isValid()) error_ = "The host returned an invalid order receipt.";
+            const auto revision = values.value("revision").toInteger();
+            if (!receivedAt.isValid() || revision <= 0 || revision > std::numeric_limits<quint32>::max())
+                error_ = "The host returned an invalid order receipt.";
+            else acceptedRevision = quint32(revision);
         }
     }
     response_.clear();
-    if (completed == Request::Orders) emit submissionFinished(receivedAt, error_);
+    if (completed == Request::Orders) emit submissionFinished(receivedAt, acceptedRevision, error_);
     if (error_.isEmpty() && status_ && !reply_) {
-        if (downloadedTurn_ && downloadedTurn_->state.turn > status_->year) request(Request::Status);
-        else if (status_->year > openedYear_ && !availableTurn()) request(Request::Turn);
+        if (downloadedTurn_ && !availableTurn()) request(Request::Status);
+        else if ((status_->year > openedYear_ || reloadRequested_) && !availableTurn()) request(Request::Turn);
     }
     emit changed();
 }

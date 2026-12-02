@@ -271,16 +271,18 @@ QJsonObject HostCampaign::status(PlayerId player, const QString& notice) const
     };
 }
 
-QByteArray HostCampaign::playerTurn(PlayerId player, QString& error) const
+NetworkTurnPacket HostCampaign::playerTurn(PlayerId player, QString& error) const
 {
     auto save = make_player_turn(host_, player);
+    std::uint32_t revision{};
     if (const auto accepted = pending_.find(player); accepted != pending_.end()) {
         TurnOrderFileData packet;
         if (!decodeOrders(accepted->second.bytes, packet, error)) return {};
         save.pendingOrders = std::move(packet.orders);
         save.pendingDescriptions = std::move(packet.descriptions);
+        revision = accepted->second.revision;
     }
-    return encodeSave(save, error);
+    return {encodeSave(save, error), revision};
 }
 
 bool HostCampaign::ready() const

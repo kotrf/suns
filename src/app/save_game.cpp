@@ -49,6 +49,7 @@ constexpr quint32 kProductionExtensionMagic = 0x50524F44u; // PROD
 constexpr quint32 kOldestSupportedSaveFormatVersion = 12;
 constexpr quint32 kTurnOrderMagic = 0x534F5244u; // "SORD"
 constexpr quint32 kTurnOrderFormatVersion = 64;
+constexpr quint32 kNetworkDraftOrderFormatVersion = 65;
 constexpr quint32 kOldestSupportedTurnOrderFormatVersion = 1;
 constexpr quint32 kMaxCollectionItems = 100000;
 thread_local quint32 gReadSaveFormatVersion = kSaveFormatVersion;
@@ -3762,12 +3763,14 @@ bool write_turn_orders(QIODevice& device, const TurnOrderFileData& data, QString
 
     QDataStream stream(&device);
     stream.setVersion(QDataStream::Qt_6_4);
-    stream << kTurnOrderMagic << kTurnOrderFormatVersion
+    stream << kTurnOrderMagic
+           << (data.networkOrdersRevision ? kNetworkDraftOrderFormatVersion : kTurnOrderFormatVersion)
            << static_cast<quint64>(data.campaignId)
            << static_cast<quint64>(data.turn)
            << static_cast<quint64>(data.turnToken);
     writePlayerOrders(stream, data.orders);
     writeDescriptions(stream, data.descriptions);
+    if (data.networkOrdersRevision) stream << quint32(*data.networkOrdersRevision);
 
     if (stream.status() != QDataStream::Ok) {
         errorMessage = "Failed while serializing the Suns! turn orders.";
@@ -3791,11 +3794,11 @@ bool read_turn_orders(QIODevice& device, TurnOrderFileData& data, QString& error
         errorMessage = "This is not a Suns! turn-order file, or the file is damaged.";
         return false;
     }
-    if (version < kOldestSupportedTurnOrderFormatVersion || version > kTurnOrderFormatVersion) {
+    if (version < kOldestSupportedTurnOrderFormatVersion || version > kNetworkDraftOrderFormatVersion) {
         errorMessage = QString("Unsupported Suns! turn-order version %1 (this build reads versions %2-%3).")
                            .arg(version)
                            .arg(kOldestSupportedTurnOrderFormatVersion)
-                           .arg(kTurnOrderFormatVersion);
+                           .arg(kNetworkDraftOrderFormatVersion);
         return false;
     }
 
@@ -3810,6 +3813,11 @@ bool read_turn_orders(QIODevice& device, TurnOrderFileData& data, QString& error
         : version == 3 ? 32 : version == 2 ? 31 : 23;
     readPlayerOrders(stream, loaded.orders);
     readDescriptions(stream, loaded.descriptions);
+    if (version >= kNetworkDraftOrderFormatVersion) {
+        quint32 revision{};
+        stream >> revision;
+        loaded.networkOrdersRevision = revision;
+    }
 
     if (stream.status() != QDataStream::Ok || !stream.atEnd()) {
         errorMessage = "The Suns! turn-order file is truncated or contains invalid data.";

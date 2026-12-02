@@ -44,7 +44,7 @@ void MainWindow::setupNetworkControls()
     networkOpenTurnButton_ = new QPushButton(statusBar());
     networkOpenTurnButton_->setObjectName("networkOpenTurnButton");
     statusBar()->addPermanentWidget(networkOpenTurnButton_);
-    connect(networkOpenTurnButton_, &QPushButton::clicked, this, &MainWindow::openNetworkTurn);
+    connect(networkOpenTurnButton_, &QPushButton::clicked, this, [this] { openNetworkTurn(); });
     connect(session_.get(), &GameSession::networkChanged, this, &MainWindow::refreshNetworkControls);
     connect(session_.get(), &GameSession::networkSubmissionFinished, this,
         [this](const QDateTime& receivedAt, const QString& error) {
@@ -99,7 +99,7 @@ void MainWindow::connectToNetworkHost()
     if (dialog.exec() != QDialog::Accepted || !preserveNetworkDraft()) return;
     network->disconnect(&dialog);
     session_->setNetworkClient(std::move(network));
-    openNetworkTurn();
+    openNetworkTurn(true);
 }
 
 void MainWindow::refreshNetworkControls()
@@ -121,7 +121,12 @@ void MainWindow::refreshNetworkControls()
         if (!notice.isEmpty()) label += " · Details";
         networkStatusButton_->setText(label);
         networkStatusButton_->setToolTip(notice);
-        if (turn) networkOpenTurnButton_->setText(QString("Open year %1").arg(qulonglong(turn->state.turn)));
+        if (turn) {
+            const auto year = turn->save.state.turn;
+            networkOpenTurnButton_->setText(year == state_.turn
+                ? QString("Open host orders") : QString("Open year %1").arg(qulonglong(year)));
+            networkOpenTurnButton_->setEnabled(!network->submitting());
+        }
         endTurnButton_->setText(network->submitting() ? "Submitting orders…" : "Submit orders");
         endTurnButton_->setToolTip("Send the current plan to the host. An empty submission passes the year.");
         canSubmit = !network->submitting() && status->acceptingOrders && status->year == state_.turn
@@ -206,22 +211,41 @@ bool MainWindow::leaveNetworkGame()
     return true;
 }
 
-void MainWindow::openNetworkTurn()
+void MainWindow::openNetworkTurn(bool joining)
 {
     auto* network = session_->networkClient();
-    if (!network || !network->availableTurn() || !preserveNetworkDraft()) return;
-    auto next = network->openAvailableTurn();
-    if (!next) return;
-    if (sessionMode_ == SessionMode::PlayerTurn && next->campaignId == campaignId_
-        && next->pendingOrders.player == pendingOrders_.player) {
-        if (selection_.star && find_star(next->state, *selection_.star)) next->selectedStar = selection_.star;
-        if (selection_.fleet && std::any_of(next->state.fleets.begin(), next->state.fleets.end(),
-            [this](const auto& fleet) { return fleet.id == *selection_.fleet; })) next->selectedFleet = selection_.fleet;
-        next->showSensorRanges = showSensorRanges_;
-        next->readStrategicMessageIds.assign(readTurnMessageIds_.begin(), readTurnMessageIds_.end());
+    if (!network || !network->availableTurn() || network->submitting() || !preserveNetworkDraft()
+        || network != session_->networkClient()) return;
+    const auto* offered = network->availableTurn();
+    if (!offered) return;
+    const auto& saved = offered->save;
+    const bool samePlayer = sessionMode_ == SessionMode::PlayerTurn && saved.campaignId == campaignId_
+        && saved.pendingOrders.player == pendingOrders_.player;
+    const bool reload = !joining && samePlayer && saved.state.turn == state_.turn;
+    QString warning;
+    if (reload) {
+        // Open host orders explicitly replaces this year's local draft.
+        const TurnOrderFileData draft{saved.campaignId, saved.state.turn, saved.turnToken,
+            saved.pendingOrders, saved.pendingDescriptions, offered->ordersRevision};
+        if (!session_->writeNetworkDraft(draft, warning)) {
+            statusBar()->showMessage(QString("Could not load the host orders. %1").arg(warning), 9000);
+            return;
+        }
     }
-    const auto warning = session_->restoreNetworkDraft(*next);
-    installGame(std::move(*next), {});
+    auto received = network->openAvailableTurn();
+    if (!received) return;
+    auto& next = received->save;
+    if (samePlayer) {
+        if (selection_.star && find_star(next.state, *selection_.star)) next.selectedStar = selection_.star;
+        if (selection_.fleet && std::any_of(next.state.fleets.begin(), next.state.fleets.end(),
+            [this](const auto& fleet) { return fleet.id == *selection_.fleet; })) next.selectedFleet = selection_.fleet;
+        next.showSensorRanges = showSensorRanges_;
+        next.readStrategicMessageIds.assign(readTurnMessageIds_.begin(), readTurnMessageIds_.end());
+    }
+    std::optional<std::uint32_t> baseRevision = received->ordersRevision;
+    if (!reload) warning = session_->restoreNetworkDraft(next, baseRevision);
+    session_->setNetworkOrdersRevision(baseRevision);
+    installGame(std::move(next), {});
     if (!warning.isEmpty()) statusBar()->showMessage(QString("Could not restore local draft. %1").arg(warning), 9000);
 }
 
@@ -229,8 +253,34 @@ void MainWindow::submitNetworkOrders()
 {
     auto* network = session_->networkClient();
     if (!network) return;
+    auto baseRevision = session_->networkOrdersRevision_.value_or(0);
+    if (const auto& status = network->status(); status && status->acceptingOrders && status->year == state_.turn
+        && status->campaign == campaignId_ && status->player == pendingOrders_.player
+        && status->ordersRevision != baseRevision) {
+        const auto hostRevision = status->ordersRevision;
+        const auto document = session_->documentGeneration();
+        QMessageBox conflict(QMessageBox::Warning, "Orders changed on host",
+            QString("The host has accepted revision %1 for this year. Load the host orders to replace your local draft, "
+                "or submit your draft to replace that revision on the host.").arg(hostRevision), QMessageBox::Cancel, this);
+        auto* load = conflict.addButton("Load host orders", QMessageBox::ActionRole);
+        load->setObjectName("loadHostOrders");
+        auto* replace = conflict.addButton("Replace host orders", QMessageBox::DestructiveRole);
+        replace->setObjectName("replaceHostOrders");
+        conflict.setDefaultButton(QMessageBox::Cancel);
+        conflict.exec();
+        if (network != session_->networkClient() || document != session_->documentGeneration()) return;
+        if (conflict.clickedButton() == load) {
+            network->reloadTurn();
+            statusBar()->showMessage("Downloading host orders…", 5000);
+            return;
+        }
+        if (conflict.clickedButton() != replace) return;
+        // The host can advance while the confirmation dialog is open.
+        // Confirm only the revision actually shown in the dialog.
+        baseRevision = hostRevision;
+    }
     QString error;
-    if (session_->saveNetworkDraft(error, true)) error = network->submit(session_->pendingTurnOrders());
+    if (session_->saveNetworkDraft(error, true)) error = session_->submitNetworkDraft(baseRevision);
     else error = QString("Could not save your draft before submitting. %1").arg(error);
     if (!error.isEmpty()) statusBar()->showMessage(error, 9000);
 }

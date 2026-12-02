@@ -42,6 +42,7 @@ struct TurnOrderFileData {
     std::uint64_t turnToken{};
     PlayerOrders orders;
     QStringList descriptions;
+    std::optional<std::uint32_t> networkOrdersRevision; // Base revision in a saved network draft.
 };
 
 // Returns a reason without modifying the inbox. Reimport replaces a player's

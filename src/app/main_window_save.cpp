@@ -425,6 +425,9 @@ void MainWindow::importTurnOrders()
         if (choice != QMessageBox::Yes) return;
     }
 
+#ifdef SUNS_NETWORK_PLAY
+    if (session_->networkClient()) session_->setNetworkOrdersRevision(packet.networkOrdersRevision);
+#endif
     pendingOrders_ = std::move(packet.orders);
     pendingDescriptions_ = std::move(packet.descriptions);
     rebuildScene();

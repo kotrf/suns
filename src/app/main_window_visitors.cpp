@@ -47,6 +47,9 @@ QPixmap visitorPortrait(VisitorProfile profile)
 }
 void MainWindow::startVisitorDemo(VisitorProfile profile)
 {
+#ifdef SUNS_NETWORK_PLAY
+    if (!leaveNetworkGame()) return;
+#endif
     auto documentUpdate = session_->beginDocumentUpdate(this);
     cancelRouteProgramMapTargetPick();
     if (shipDesigner_) shipDesigner_->close();

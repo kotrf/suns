@@ -25,11 +25,16 @@ Computer empires plan during the usual host-side calculation.
 4. Plan and click **Submit orders**. An empty submission passes. Until every
    human has submitted, you can submit your edited plan again to replace the
    version on the host. The status bar opens a readiness table with the
-   host's timestamps. Readiness reflects the last accepted submission.
+   host's timestamps. Readiness reflects the last accepted submission. If
+   another client for the same player submits a newer plan, choose whether
+   to open the host orders or explicitly replace the version shown.
 5. The client downloads the next personal turn in the background. Click
    **Open year …** when ready. The previous year's draft is retained under
    `network-drafts` in the application's local data directory. Reconnecting
    restores a local draft for the same turn when its identity still matches.
+   Draft files with a known base revision use orders v65. Ordinary file
+   exchange and network submissions still use v64. A restored v64 draft
+   requires confirmation when the host already has accepted orders.
 
 Keep the original host save and the private campaign directory. To resume
 after a restart, run `serve` again on that directory. Accepted orders and
@@ -74,13 +79,14 @@ Send the invitation in the `Authorization: Bearer <code>` header.
 | Request | Result |
 | --- | --- |
 | `GET /api/v1/status` | Current network year, last calculation time, and each human's current readiness and receipt time. Includes the authenticated player's order revision. |
-| `GET /api/v1/turn` | Authenticated player's current `.sunsturn` as `application/octet-stream`. Includes their accepted orders, when present, so they can edit a replacement after reconnecting. |
-| `PUT /api/v1/orders` | Submit the player's `.sunsorders` as `application/octet-stream` with its `Content-Length` and the current `X-Suns-Orders-Revision` from status. Returns a persisted receipt and the current campaign status. |
+| `GET /api/v1/turn` | Authenticated player's current `.sunsturn` as `application/octet-stream`. Includes their accepted orders, when present, and an `X-Suns-Orders-Revision` header for that snapshot. |
+| `PUT /api/v1/orders` | Submit the player's `.sunsorders` as `application/octet-stream` with its `Content-Length` and the `X-Suns-Orders-Revision` the plan is based on. Returns a persisted receipt with the accepted revision and the current campaign status. |
 
 Campaign IDs and years in JSON are decimal strings. Times are UTC ISO 8601.
 Revision zero means no accepted submission for the player in that year.
 The same accepted packet can be retried with its original receipt, including
 the previous year's final packet. A replacement must use the current revision.
+Status polling does not change a draft's base revision.
 Submissions for a different campaign or closed year return HTTP 409. The host
 freezes the accepted set after the last human submission and publishes the
 new year only once the campaign snapshot has been saved.

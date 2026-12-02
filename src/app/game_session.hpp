@@ -116,11 +116,16 @@ private:
     void replaceDocument(QObject* origin);
 #ifdef SUNS_NETWORK_PLAY
     void setNetworkClient(std::unique_ptr<NetworkClient>);
+    void setNetworkOrdersRevision(std::optional<std::uint32_t>);
+    QString submitNetworkDraft(std::uint32_t baseRevision);
     bool saveNetworkDraft(QString& error, bool force = false);
-    QString restoreNetworkDraft(SaveGameData&) const;
+    static bool writeNetworkDraft(const TurnOrderFileData&, QString& error);
+    QString restoreNetworkDraft(SaveGameData&, std::optional<std::uint32_t>& baseRevision) const;
     std::unique_ptr<NetworkClient> network_;
     QTimer* networkDraftTimer_{};
+    std::optional<std::uint32_t> networkOrdersRevision_;
     bool networkDraftDirty_{};
+    bool networkReceiptUpdatesDraft_{};
 #endif
     std::uint64_t publishedRevision_{};
     WorkspaceSelectionContext publishedSelection_;

@@ -33,6 +33,7 @@ struct Response {
     int status{200};
     QByteArray type{"application/json"};
     QByteArray body;
+    std::optional<std::uint32_t> ordersRevision;
 };
 
 Response jsonResponse(int status, const QJsonObject& contents)
@@ -163,6 +164,8 @@ private:
         header += "\r\nConnection: close\r\nCache-Control: no-store\r\n";
         if (response.status == 401) header += "WWW-Authenticate: Bearer\r\n";
         header += "Content-Type: " + response.type + "\r\n";
+        if (response.ordersRevision)
+            header += QByteArray(kOrdersRevisionHeader) + ": " + QByteArray::number(*response.ordersRevision) + "\r\n";
         header += "Content-Length: " + QByteArray::number(response.body.size()) + "\r\n\r\n";
         socket_->write(header);
         socket_->write(response.body);
@@ -217,7 +220,7 @@ void NetworkHost::acceptConnections()
             if (request.method == "GET" && request.path == kNetworkTurnPath) {
                 QString error;
                 auto turn = campaign_.playerTurn(player, error);
-                if (!turn.isEmpty()) return Response{200, kBinaryContentType, std::move(turn)};
+                if (!turn.bytes.isEmpty()) return Response{200, kBinaryContentType, std::move(turn.bytes), turn.ordersRevision};
                 qWarning().noquote() << error;
                 return reject(500, "The host could not prepare your turn.");
             }

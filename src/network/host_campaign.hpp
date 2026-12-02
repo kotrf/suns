@@ -25,6 +25,11 @@ struct NetworkSubmissionResult {
     NetworkOrderReceipt receipt;
 };
 
+struct NetworkTurnPacket {
+    QByteArray bytes;
+    std::uint32_t ordersRevision{};
+};
+
 struct ResolvedNetworkYear {
     SaveGameData save;
     QByteArray encodedSave;
@@ -43,7 +48,7 @@ public:
 
     [[nodiscard]] PlayerId authenticate(const QByteArray& code) const;
     [[nodiscard]] QJsonObject status(PlayerId player, const QString& notice = {}) const;
-    [[nodiscard]] QByteArray playerTurn(PlayerId player, QString& error) const;
+    [[nodiscard]] NetworkTurnPacket playerTurn(PlayerId player, QString& error) const;
     [[nodiscard]] NetworkSubmissionResult submit(PlayerId player, const QByteArray& bytes, std::uint32_t revision);
     [[nodiscard]] bool ready() const;
     [[nodiscard]] const SaveGameData& hostSave() const { return host_; }

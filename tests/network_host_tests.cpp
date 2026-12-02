@@ -22,6 +22,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QSettings>
 #include <QStatusBar>
@@ -129,6 +130,7 @@ private:
 struct Reply {
     int status{};
     QByteArray bytes;
+    QByteArray ordersRevision;
     QJsonObject json() const { return QJsonDocument::fromJson(bytes).object(); }
 };
 
@@ -146,7 +148,8 @@ QNetworkReply* send(QNetworkAccessManager& manager, const HostProcess& host, con
 Reply receive(QNetworkReply* reply)
 {
     eventually([&] { return reply->isFinished(); }, "HTTP response");
-    auto value = Reply{reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(), reply->readAll()};
+    auto value = Reply{reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(),
+        reply->readAll(), reply->rawHeader(kOrdersRevisionHeader)};
     reply->deleteLater();
     return value;
 }
@@ -206,7 +209,9 @@ void hostRoundtrip(const QString& program)
     check(receive(send(http, host, {}, kNetworkTurnPath)).status == 401, "turn requires an invitation");
     check(get(1, "/api/v1/turn?player=2").status == 404 && get(1, "/campaign.snet").status == 404,
         "host save and other player endpoints are absent");
-    auto first = readTurn(get(1, kNetworkTurnPath), 1);
+    const auto initial = get(1, kNetworkTurnPath);
+    check(initial.ordersRevision == "0", "turn download includes the revision of the initial plan");
+    auto first = readTurn(initial, 1);
     const auto second = readTurn(get(2, kNetworkTurnPath), 2);
     const auto start = first.state.turn;
     check(first.campaignId != 431 && first.pendingOrders.orders.empty() && second.pendingOrders.orders.empty(),
@@ -229,6 +234,10 @@ void hostRoundtrip(const QString& program)
     check(submissionTime(put(1, original, 0)) == time, "identical retry returns the stored receipt");
     const auto replacement = encodeOrders(first, 67);
     const auto replacementTime = submissionTime(put(1, replacement, 1));
+    const auto replacementTurn = get(1, kNetworkTurnPath);
+    check(replacementTurn.ordersRevision == "2"
+        && std::get<SetResearchAllocationOrder>(readTurn(replacementTurn, 1).pendingOrders.orders.at(0)).percent == 67,
+        "turn response carries the revision of the orders it contains");
     check(put(1, original, 0).status == 409, "a delayed retry cannot roll back a newer revision");
 
     auto* firstFinal = send(http, host, host.code(2), kNetworkOrdersPath, pass);
@@ -314,6 +323,38 @@ void connectWindow(MainWindow& window, const HostProcess& host, PlayerId player)
         "desktop loads its signed-in player's turn");
 }
 
+QString draftPath(const TurnOrderFileData& draft)
+{
+    const auto name = QString("network-drafts/%1-p%2-y%3.sunsorders")
+        .arg(QString::number(qulonglong(draft.campaignId), 16)).arg(draft.orders.player).arg(qulonglong(draft.turn));
+    return QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).filePath(name);
+}
+
+template<class Choose>
+void answerMessageBox(QAction& action, Choose choose)
+{
+    QTimer answer;
+    answer.setSingleShot(true);
+    bool clicked{};
+    QObject::connect(&answer, &QTimer::timeout, &answer, [&] {
+        if (auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+            try {
+                if (auto* button = choose(*dialog)) {
+                    clicked = true;
+                    button->click();
+                    return;
+                }
+            } catch (const std::exception& e) {
+                std::cerr << e.what() << '\n';
+            }
+            dialog->reject();
+        }
+    });
+    answer.start(0);
+    action.trigger();
+    check(clicked, "the action opened its confirmation with the expected button");
+}
+
 void desktopRoundtrip(const QString& program)
 {
     QTemporaryDir directory;
@@ -346,6 +387,7 @@ void desktopRoundtrip(const QString& program)
     submitFirst->trigger();
     eventually([&] { return !firstNet->error().isEmpty() && !firstNet->submitting(); }, "client reports disconnected submission");
     const auto draft = firstSession->pendingTurnOrders();
+    const auto secondDraftPath = draftPath(secondSession->pendingTurnOrders());
     host.start();
     connectWindow(first, host, 1);
     firstNet = firstSession->networkClient();
@@ -361,19 +403,105 @@ void desktopRoundtrip(const QString& program)
     second.findChild<QPushButton*>("networkOpenTurnButton")->click();
     check(firstSession->state().turn == year + 1 && secondSession->state().turn == year + 1,
         "both players explicitly open the next year");
-    const auto name = QString("network-drafts/%1-p1-y%2.sunsorders")
-        .arg(QString::number(qulonglong(draft.campaignId), 16)).arg(qulonglong(year));
-    const auto path = QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).filePath(name);
+    const auto path = draftPath(draft);
     TurnOrderFileData saved;
     QString error;
-    check(read_turn_order_file(path, saved, error) && saved.descriptions == draft.descriptions,
-        "opening a newer year leaves the previous draft on disk");
+    check(read_turn_order_file(path, saved, error) && saved.descriptions == draft.descriptions
+        && saved.networkOrdersRevision == 1, "opening a newer year leaves the previous draft and its receipt revision on disk");
     first.close();
     second.close();
     QFile::remove(path);
-    const auto secondName = QString("network-drafts/%1-p2-y%2.sunsorders")
-        .arg(QString::number(qulonglong(draft.campaignId), 16)).arg(qulonglong(year));
-    QFile::remove(QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).filePath(secondName));
+    QFile::remove(secondDraftPath);
+}
+
+void desktopRevisionConflict(const QString& program)
+{
+    QTemporaryDir directory;
+    check(directory.isValid(), "revision test directory");
+    HostProcess host(program, directory.path());
+    host.start();
+    MainWindow window;
+    window.installUiPolish();
+    window.installVisitors();
+    connectWindow(window, host, 1);
+    const auto session = window.session();
+    auto* network = session->networkClient();
+    auto* submit = window.findChild<QAction*>("endTurnAction");
+    const auto home = session->state().fleets.front().position;
+    QNetworkAccessManager http;
+    const auto turn = session->snapshot();
+    const auto submitFromOtherClient = [&](std::uint8_t percent, std::uint32_t revision) {
+        const auto response = receive(send(http, host, host.code(1), kNetworkOrdersPath, encodeOrders(turn, percent), revision));
+        check(response.status == 200, "the other client submitted its plan using the current revision");
+    };
+    const auto waitForRevision = [&](std::uint32_t revision) {
+        network->refresh();
+        eventually([&] { return network->status()->ordersRevision == revision; }, "the client received the newer host status");
+    };
+    const auto hostResearchPercent = [&] {
+        const auto current = readTurn(receive(send(http, host, host.code(1), kNetworkTurnPath)), 1);
+        return std::get<SetResearchAllocationOrder>(current.pendingOrders.orders.at(0)).percent;
+    };
+
+    check(window.appendCoordinateWaypoint({home.x + 10, home.y}, 3, {}), "edit the original revision-zero plan");
+    submitFromOtherClient(67, 0);
+    waitForRevision(1);
+    check(session->pendingTurnOrders().networkOrdersRevision == 0, "status polling does not rebase the open draft");
+    answerMessageBox(*submit, [](QMessageBox& dialog) { return dialog.button(QMessageBox::Cancel); });
+    check(hostResearchPercent() == 67 && !network->submitting(), "cancel leaves the newer plan accepted on the host");
+
+    auto* demo = window.findChild<QAction*>("visitorDemoAction");
+    check(demo && window.appendCoordinateWaypoint({home.x + 20, home.y}, 3, {}), "edit just before switching to the demo");
+    const auto draft = session->pendingTurnOrders();
+    const auto path = draftPath(draft);
+    answerMessageBox(*demo, [](QMessageBox& dialog) { return dialog.button(QMessageBox::Yes); });
+    check(!session->networkClient() && session->snapshot().mode == SessionMode::Solo
+        && session->state().turn == 60 && submit->isEnabled() && submit->text().startsWith("End Turn"),
+        "demo detaches the network game and restores local turn processing");
+    TurnOrderFileData saved;
+    QString error;
+    check(read_turn_order_file(path, saved, error) && saved.descriptions == draft.descriptions
+        && saved.networkOrdersRevision == 0, "demo saved the newest edits and their original revision before switching");
+    submit->trigger();
+    check(session->state().turn == 61, "End Turn advances the local demo");
+
+    connectWindow(window, host, 1);
+    network = session->networkClient();
+    check(network->status()->ordersRevision == 1 && session->pendingTurnOrders().networkOrdersRevision == 0
+        && session->pendingDescriptions() == draft.descriptions, "reconnect keeps the saved draft's original revision");
+    saved.networkOrdersRevision.reset();
+    check(write_turn_order_file(path, saved, error), "write a pre-revision local draft");
+    connectWindow(window, host, 1);
+    network = session->networkClient();
+    check(!session->pendingTurnOrders().networkOrdersRevision, "a legacy draft does not inherit the latest host revision");
+
+    answerMessageBox(*submit, [](QMessageBox& dialog) { return dialog.findChild<QPushButton*>("loadHostOrders"); });
+    eventually([&] { return network->availableTurn() != nullptr; }, "download an updated plan for the same year");
+    auto* open = window.findChild<QPushButton*>("networkOpenTurnButton");
+    check(open && open->text() == "Open host orders", "same-year download identifies the host orders");
+    open->click();
+    check(session->pendingTurnOrders().networkOrdersRevision == 1
+        && std::get<SetResearchAllocationOrder>(session->pendingOrders().orders.at(0)).percent == 67,
+        "opening the host orders replaces the stale draft and loads its revision");
+
+    check(window.appendCoordinateWaypoint({home.x + 30, home.y}, 3, {}), "edit the freshly downloaded plan");
+    submitFromOtherClient(54, 1);
+    waitForRevision(2);
+    answerMessageBox(*submit, [&](QMessageBox& dialog) {
+        submitFromOtherClient(51, 2);
+        waitForRevision(3);
+        return dialog.findChild<QPushButton*>("replaceHostOrders");
+    });
+    eventually([&] { return !network->submitting(); }, "stale confirmation received its response");
+    check(!network->error().isEmpty() && hostResearchPercent() == 51
+        && session->pendingTurnOrders().networkOrdersRevision == 1,
+        "confirmation is limited to the revision shown when the dialog opened");
+    answerMessageBox(*submit, [](QMessageBox& dialog) { return dialog.findChild<QPushButton*>("replaceHostOrders"); });
+    eventually([&] { return session->pendingTurnOrders().networkOrdersRevision == 4; }, "explicit replacement got its own receipt");
+    check(hostResearchPercent() == 67 && read_turn_order_file(path, saved, error) && saved.networkOrdersRevision == 4,
+        "confirmed replacement updates and saves the draft base");
+    window.close();
+    QFile::remove(path);
 }
 #endif
 } // namespace
@@ -396,6 +524,7 @@ int main(int argc, char** argv)
         resumesBeforeResolution(program);
 #ifdef SUNS_NETWORK_PLAY
         desktopRoundtrip(program);
+        desktopRevisionConflict(program);
 #endif
         std::cout << "Suns! network host tests passed\n";
         return 0;
