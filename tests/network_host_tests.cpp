@@ -382,6 +382,12 @@ void desktopRoundtrip(const QString& program)
     eventually([&] { return firstNet->status()->ordersRevision == 1; }, "desktop gets first order receipt");
     const auto signedTime = firstNet->status()->players.front().receivedAt;
     check(signedTime.isValid(), "desktop readiness shows dated acceptance");
+    submitFirst->trigger();
+    check(firstNet->submitting(), "repeat the unchanged plan after updating its base revision");
+    eventually([&] { return !firstNet->submitting(); }, "repeat submission got its receipt");
+    check(firstNet->error().isEmpty() && firstNet->status()->ordersRevision == 1
+        && firstNet->status()->players.front().receivedAt == signedTime,
+        "saving the new draft base does not change the order packet sent on retry");
     host.stop();
     check(first.appendCoordinateWaypoint({home.x + 20, home.y}, 3, {}), "edit unsent draft after disconnect");
     submitFirst->trigger();
