@@ -634,6 +634,9 @@ MainWindow::MainWindow(GameSessionPtr session, QWidget* parent)
     });
     connect(this, &MainWindow::routeProgramContextChanged, this, [this] { session_->publishSelection(this); });
     connect(this, &MainWindow::controlsChanged, this, [this] { session_->publishMetadata(this); });
+#ifdef SUNS_NETWORK_PLAY
+    setupNetworkControls();
+#endif
     rebuildScene(false);
     view_->fitInView(scene_->sceneRect(), Qt::KeepAspectRatio);
     statusBar()->showMessage(QString("Turn %1 — choose a fleet, Warp and destination").arg(qulonglong(state_.turn)));
@@ -1547,6 +1550,9 @@ void MainWindow::updateControls(bool refreshReceivedState)
         ? QString("End Turn %1 — %2 computer empires").arg(qulonglong(state_.turn)).arg(qulonglong(computers))
         : QString("End Turn %1").arg(qulonglong(state_.turn)));
     endTurnButton_->setToolTip(readiness.join("\n"));
+#ifdef SUNS_NETWORK_PLAY
+    refreshNetworkControls();
+#endif
     if (researchDialog_ && researchDialog_->isVisible() && !researchDialog_->isMinimized()) refreshResearchPanel();
     emit controlsChanged();
 }
@@ -1979,6 +1985,9 @@ bool MainWindow::confirmFleetColonization(
 void MainWindow::endTurn()
 {
     cancelRouteProgramMapTargetPick();
+#ifdef SUNS_NETWORK_PLAY
+    if (session_->networkClient()) { submitNetworkOrders(); return; }
+#endif
     if (sessionMode_ == SessionMode::PlayerTurn) { exportTurnOrders(); return; }
     auto submissions = inbox_;
     submissions.push_back(pendingOrders_);
@@ -2045,6 +2054,9 @@ bool MainWindow::newGalaxy(std::optional<GalaxyConfig> config, std::optional<std
         const auto setups = empires ? *empires : empireSetups_.empty()
             ? std::vector<EmpireSetup>{{"Terrans", RacePreset::Terran}} : empireSetups_;
         auto generated = generate_campaign(requested, setups);
+#ifdef SUNS_NETWORK_PLAY
+        if (!leaveNetworkGame()) return false;
+#endif
         documentUpdate.emplace(session_->beginDocumentUpdate(this));
         if (empires) empireSetups_ = std::move(*empires);
         sessionMode_ = generated.players.size() > 1 ? SessionMode::Host : SessionMode::Solo;

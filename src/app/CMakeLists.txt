@@ -71,16 +71,20 @@ add_library(suns_app_ui STATIC
     main_window_route_program.cpp
     route_program_dock.cpp
     route_program_dock.hpp
-    save_game.cpp
-    save_game.hpp
     ship_designer_dialog.cpp
     ship_designer_dialog.hpp
     star_item.cpp
     star_item.hpp
 )
 
-target_link_libraries(suns_app_ui PUBLIC Qt6::Widgets Suns::Core)
+target_link_libraries(suns_app_ui PUBLIC Qt6::Widgets suns_turn_exchange)
 target_include_directories(suns_app_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+
+if(SUNS_BUILD_NETWORK)
+    target_sources(suns_app_ui PRIVATE main_window_network.cpp)
+    target_link_libraries(suns_app_ui PUBLIC suns_network_client)
+    target_compile_definitions(suns_app_ui PUBLIC SUNS_NETWORK_PLAY)
+endif()
 
 set(suns_icon_files)
 foreach(icon_size 16 24 32 48 64 128 256)

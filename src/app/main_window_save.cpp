@@ -116,6 +116,11 @@ bool MainWindow::installSaveMenuBootstrap()
         openAction->setShortcut(QKeySequence::Open);
         openAction->setToolTip("Open a .suns save game");
         connect(openAction, &QAction::triggered, this, [this] { openGame(); });
+#ifdef SUNS_NETWORK_PLAY
+        auto* connectAction = fileMenu->addAction("Connect to host…");
+        connectAction->setObjectName("connectToNetworkHostAction");
+        connect(connectAction, &QAction::triggered, this, &MainWindow::connectToNetworkHost);
+#endif
 
         fileMenu->addSeparator();
 
@@ -225,7 +230,16 @@ bool MainWindow::loadGameFromPath(const QString& path)
         statusBar()->showMessage("Open game failed", 3000);
         return false;
     }
+#ifdef SUNS_NETWORK_PLAY
+    if (!leaveNetworkGame()) return false;
+#endif
+    installGame(std::move(loaded), QFileInfo(path).absoluteFilePath());
+    return true;
+}
 
+void MainWindow::installGame(SaveGameData loaded, const QString& path)
+{
+    cancelRouteProgramMapTargetPick();
     auto documentUpdate = session_->beginDocumentUpdate(this);
     if (shipDesigner_) shipDesigner_->close();
     sessionMode_ = loaded.mode;
@@ -270,7 +284,7 @@ bool MainWindow::loadGameFromPath(const QString& path)
     if (selection_.star) rememberMapSelection(1, *selection_.star);
     else if (selection_.fleet) rememberMapSelection(2, *selection_.fleet);
     showSensorRanges_ = loaded.showSensorRanges;
-    currentSavePath_ = QFileInfo(path).absoluteFilePath();
+    currentSavePath_ = path;
 
     const bool adjustedLegacyWarp = normalizeLoadedWarpLimits(state_, pendingOrders_);
 
@@ -300,14 +314,13 @@ bool MainWindow::loadGameFromPath(const QString& path)
     updateSaveWindowTitle();
 
     QString openedMessage = QString("Opened %1 — turn %2, %3 pending order%4")
-                                .arg(QFileInfo(currentSavePath_).fileName())
+                                .arg(path.isEmpty() ? QString("network game") : QFileInfo(path).fileName())
                                 .arg(static_cast<qulonglong>(state_.turn))
                                 .arg(static_cast<qulonglong>(pendingOrders_.orders.size()))
                                 .arg(pendingOrders_.orders.size() == 1 ? "" : "s");
     if (loaded.migratedPopulation) openedMessage += " — population converted to people; existing cargo mass preserved";
     if (adjustedLegacyWarp) openedMessage += " — Warp adjusted to current engine limits";
     statusBar()->showMessage(openedMessage, 5000);
-    return true;
 }
 
 void MainWindow::exportTurnOrders()
@@ -324,15 +337,8 @@ void MainWindow::exportTurnOrders()
     if (path.isEmpty()) return;
     if (QFileInfo(path).suffix().isEmpty()) path += ".sunsorders";
 
-    TurnOrderFileData packet;
-    packet.campaignId = campaignId_;
-    packet.turn = state_.turn;
-    packet.turnToken = turnToken_;
-    packet.orders = pendingOrders_;
-    packet.descriptions = pendingDescriptions_;
-
     QString error;
-    if (!write_turn_order_file(path, packet, error)) {
+    if (!write_turn_order_file(path, session_->pendingTurnOrders(), error)) {
         QMessageBox::warning(this, "Export Orders Failed", error);
         statusBar()->showMessage("Order export failed", 3000);
         return;
@@ -439,8 +445,12 @@ void MainWindow::updateSaveWindowTitle()
     const auto session = sessionMode_ == SessionMode::Host ? "Host" :
         sessionMode_ == SessionMode::PlayerTurn ? "Player turn" : "Solo";
     if (sessionMode_ != SessionMode::Solo) {
+        QString title = session;
+#ifdef SUNS_NETWORK_PLAY
+        if (session_->networkClient()) title = "Network game";
+#endif
         setWindowTitle(QString("Suns! — %1 — Player %2 — Turn %3")
-            .arg(session).arg(pendingOrders_.player).arg(qulonglong(state_.turn)));
+            .arg(title).arg(pendingOrders_.player).arg(qulonglong(state_.turn)));
         return;
     }
     if (currentSavePath_.isEmpty()) {

@@ -28,6 +28,7 @@
 
 #include <QDataStream>
 #include <QFile>
+#include <QRandomGenerator>
 #include <QSaveFile>
 
 #include <algorithm>
@@ -50,7 +51,7 @@ constexpr quint32 kTurnOrderMagic = 0x534F5244u; // "SORD"
 constexpr quint32 kTurnOrderFormatVersion = 64;
 constexpr quint32 kOldestSupportedTurnOrderFormatVersion = 1;
 constexpr quint32 kMaxCollectionItems = 100000;
-quint32 gReadSaveFormatVersion = kSaveFormatVersion;
+thread_local quint32 gReadSaveFormatVersion = kSaveFormatVersion;
 
 quint8 newestEngineeringKind()
 {
@@ -3327,7 +3328,8 @@ void readPlayerOrders(QDataStream& stream, PlayerOrders& value)
     quint32 count{};
     if (!readCount(stream, count)) return;
     value.orders.clear();
-    value.orders.reserve(count);
+    // A truncated network packet can advertise far more orders than it carries.
+    value.orders.reserve(std::min(count, 256U));
     for (quint32 index = 0; index < count; ++index) {
         Order order = MoveFleetOrder{};
         if (!readOrder(stream, order)) return;
@@ -3346,10 +3348,11 @@ void readDescriptions(QDataStream& stream, QStringList& values)
     quint32 count{};
     if (!readCount(stream, count)) return;
     values.clear();
-    values.reserve(static_cast<qsizetype>(count));
+    values.reserve(std::min(count, 256U));
     for (quint32 index = 0; index < count; ++index) {
         QString value;
         stream >> value;
+        if (stream.status() != QDataStream::Ok) return;
         values.push_back(value);
     }
 }
@@ -3408,7 +3411,7 @@ bool stateContainsFleet(const GameState& state, FleetId id)
 
 } // namespace
 
-bool write_save_game_file(const QString& filePath, const SaveGameData& data, QString& errorMessage)
+bool write_save_game(QIODevice& device, const SaveGameData& data, QString& errorMessage)
 {
     errorMessage.clear();
     if (data.campaignId == 0 || data.turnToken == 0) {
@@ -3425,13 +3428,7 @@ bool write_save_game_file(const QString& filePath, const SaveGameData& data, QSt
             return false;
         }
     }
-    QSaveFile file(filePath);
-    if (!file.open(QIODevice::WriteOnly)) {
-        errorMessage = QString("Cannot open %1 for writing: %2").arg(filePath, file.errorString());
-        return false;
-    }
-
-    QDataStream stream(&file);
+    QDataStream stream(&device);
     stream.setVersion(QDataStream::Qt_6_4);
     stream << kSaveMagic << kSaveFormatVersion;
     stream << static_cast<quint64>(data.campaignId)
@@ -3485,27 +3482,16 @@ bool write_save_game_file(const QString& filePath, const SaveGameData& data, QSt
     writeEmissionActivities(stream, data.state);
 
     if (stream.status() != QDataStream::Ok) {
-        file.cancelWriting();
-        errorMessage = QString("Failed while serializing save game to %1").arg(filePath);
-        return false;
-    }
-    if (!file.commit()) {
-        errorMessage = QString("Cannot commit save game %1: %2").arg(filePath, file.errorString());
+        errorMessage = "Failed while serializing the Suns! save game.";
         return false;
     }
     return true;
 }
 
-bool read_save_game_file(const QString& filePath, SaveGameData& data, QString& errorMessage)
+bool read_save_game(QIODevice& device, SaveGameData& data, QString& errorMessage)
 {
     errorMessage.clear();
-    QFile file(filePath);
-    if (!file.open(QIODevice::ReadOnly)) {
-        errorMessage = QString("Cannot open %1: %2").arg(filePath, file.errorString());
-        return false;
-    }
-
-    QDataStream stream(&file);
+    QDataStream stream(&device);
     stream.setVersion(QDataStream::Qt_6_4);
 
     quint32 magic{};
@@ -3762,7 +3748,7 @@ bool read_save_game_file(const QString& filePath, SaveGameData& data, QString& e
     return true;
 }
 
-bool write_turn_order_file(const QString& filePath, const TurnOrderFileData& data, QString& errorMessage)
+bool write_turn_orders(QIODevice& device, const TurnOrderFileData& data, QString& errorMessage)
 {
     errorMessage.clear();
     if (data.campaignId == 0 || data.turn == 0 || data.turnToken == 0 || data.orders.player == 0) {
@@ -3774,13 +3760,7 @@ bool write_turn_order_file(const QString& filePath, const TurnOrderFileData& dat
         return false;
     }
 
-    QSaveFile file(filePath);
-    if (!file.open(QIODevice::WriteOnly)) {
-        errorMessage = QString("Cannot open %1 for writing: %2").arg(filePath, file.errorString());
-        return false;
-    }
-
-    QDataStream stream(&file);
+    QDataStream stream(&device);
     stream.setVersion(QDataStream::Qt_6_4);
     stream << kTurnOrderMagic << kTurnOrderFormatVersion
            << static_cast<quint64>(data.campaignId)
@@ -3790,27 +3770,16 @@ bool write_turn_order_file(const QString& filePath, const TurnOrderFileData& dat
     writeDescriptions(stream, data.descriptions);
 
     if (stream.status() != QDataStream::Ok) {
-        file.cancelWriting();
-        errorMessage = QString("Failed while serializing turn orders to %1").arg(filePath);
-        return false;
-    }
-    if (!file.commit()) {
-        errorMessage = QString("Cannot commit turn orders %1: %2").arg(filePath, file.errorString());
+        errorMessage = "Failed while serializing the Suns! turn orders.";
         return false;
     }
     return true;
 }
 
-bool read_turn_order_file(const QString& filePath, TurnOrderFileData& data, QString& errorMessage)
+bool read_turn_orders(QIODevice& device, TurnOrderFileData& data, QString& errorMessage)
 {
     errorMessage.clear();
-    QFile file(filePath);
-    if (!file.open(QIODevice::ReadOnly)) {
-        errorMessage = QString("Cannot open %1: %2").arg(filePath, file.errorString());
-        return false;
-    }
-
-    QDataStream stream(&file);
+    QDataStream stream(&device);
     stream.setVersion(QDataStream::Qt_6_4);
     quint32 magic{};
     quint32 version{};
@@ -3860,9 +3829,81 @@ bool read_turn_order_file(const QString& filePath, TurnOrderFileData& data, QStr
     return true;
 }
 
-QString validate_turn_submission(const SaveGameData& host, const TurnOrderFileData& packet)
+namespace {
+template<class Data, class Encoder>
+bool write_exchange_file(const QString& path, const Data& data, QString& error, Encoder encode)
+{
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        error = QString("Cannot open %1 for writing: %2").arg(path, file.errorString());
+        return false;
+    }
+    if (!encode(file, data, error)) return false;
+    if (!file.commit()) {
+        error = QString("Cannot commit %1: %2").arg(path, file.errorString());
+        return false;
+    }
+    return true;
+}
+
+template<class Data, class Decoder>
+bool read_exchange_file(const QString& path, Data& data, QString& error, Decoder decode)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        error = QString("Cannot open %1: %2").arg(path, file.errorString());
+        return false;
+    }
+    return decode(file, data, error);
+}
+}
+
+bool write_save_game_file(const QString& path, const SaveGameData& data, QString& error)
+{
+    return write_exchange_file(path, data, error, write_save_game);
+}
+
+bool read_save_game_file(const QString& path, SaveGameData& data, QString& error)
+{
+    return read_exchange_file(path, data, error, read_save_game);
+}
+
+bool write_turn_order_file(const QString& path, const TurnOrderFileData& data, QString& error)
+{
+    return write_exchange_file(path, data, error, write_turn_orders);
+}
+
+bool read_turn_order_file(const QString& path, TurnOrderFileData& data, QString& error)
+{
+    return read_exchange_file(path, data, error, read_turn_orders);
+}
+
+std::uint64_t new_exchange_id()
+{
+    std::uint64_t value{};
+    while (!value) value = QRandomGenerator::global()->generate64();
+    return value;
+}
+
+TurnExchangeTokens new_turn_exchange_tokens(const GameState& state, SessionMode mode, PlayerId localPlayer)
+{
+    TurnExchangeTokens result;
+    if (mode == SessionMode::Host) {
+        for (const auto& player : state.players)
+            if (player.controller == PlayerController::Human) result.players.emplace(player.id, new_exchange_id());
+        result.local = result.players.at(localPlayer);
+    } else {
+        result.local = new_exchange_id();
+    }
+    return result;
+}
+
+QString validate_turn_submission(const SaveGameData& host, const TurnOrderFileData& packet,
+    std::optional<PlayerId> authenticatedPlayer)
 {
     if (host.mode != SessionMode::Host) return "Open the host campaign to collect player orders.";
+    if (authenticatedPlayer && *authenticatedPlayer != packet.orders.player)
+        return "These orders belong to another player.";
     if (packet.campaignId != host.campaignId) return "These orders belong to another campaign.";
     if (packet.turn != host.state.turn) return "These orders belong to another turn.";
     const auto* player = find_player(host.state, packet.orders.player);
@@ -3871,7 +3912,8 @@ QString validate_turn_submission(const SaveGameData& host, const TurnOrderFileDa
     const auto token = host.playerTokens.find(packet.orders.player);
     if (token == host.playerTokens.end()) return "Unknown player.";
     if (token->second != packet.turnToken) return "These orders use an expired or incorrect player token.";
-    if (packet.orders.player == host.pendingOrders.player) return "Use the host's local planning controls for this player.";
+    if (!authenticatedPlayer && packet.orders.player == host.pendingOrders.player)
+        return "Use the host's local planning controls for this player.";
     return {};
 }
 

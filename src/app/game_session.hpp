@@ -8,7 +8,12 @@
 #include <set>
 #include <utility>
 
+class QDateTime;
+class QTimer;
+
 namespace suns {
+
+class NetworkClient;
 
 // Stable IDs only; the selected planet is resolved from its star in this game.
 struct WorkspaceSelectionContext {
@@ -26,6 +31,7 @@ public:
     enum class Change { Planning, Panels, Selection, Messages, Metadata, Document };
     Q_ENUM(Change)
     GameSession();
+    ~GameSession() override;
     const GameState& state() const { return data_.state; }
     const GameState& receivedState() const;
     const GameState& plannedState() const;
@@ -37,9 +43,19 @@ public:
     // Runtime document incarnation, independent of campaign IDs, turns and edits.
     std::uint64_t documentGeneration() const { return documentGeneration_; }
     SaveGameData snapshot() const;
+    TurnOrderFileData pendingTurnOrders() const;
+
+#ifdef SUNS_NETWORK_PLAY
+    NetworkClient* networkClient() const { return network_.get(); }
+#endif
 
 signals:
     void changed(suns::GameSession::Change change, QObject* origin);
+#ifdef SUNS_NETWORK_PLAY
+    void networkChanged();
+    void networkSubmissionFinished(const QDateTime& receivedAt, const QString& error);
+    void networkDraftFailed(const QString& error);
+#endif
 
 private:
     friend class MainWindow;
@@ -98,6 +114,14 @@ private:
     void publishMetadata(QObject* origin);
     void publishMessages(QObject* origin);
     void replaceDocument(QObject* origin);
+#ifdef SUNS_NETWORK_PLAY
+    void setNetworkClient(std::unique_ptr<NetworkClient>);
+    bool saveNetworkDraft(QString& error, bool force = false);
+    QString restoreNetworkDraft(SaveGameData&) const;
+    std::unique_ptr<NetworkClient> network_;
+    QTimer* networkDraftTimer_{};
+    bool networkDraftDirty_{};
+#endif
     std::uint64_t publishedRevision_{};
     WorkspaceSelectionContext publishedSelection_;
     std::array<std::uint64_t, 4> publishedSelectionHistory_{};

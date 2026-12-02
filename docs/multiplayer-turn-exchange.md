@@ -1,5 +1,9 @@
 # Multiplayer turn exchange
 
+For a persistent network game with automatic turn generation, see the
+[`suns-host` setup](network-host.md). The server and client exchange the same
+player snapshots and order packets described here.
+
 Save128 / orders55 / race3 adds the trailing PQID extension: stable per-colony
 production-row IDs and physical allocators, plus the same IDs in received/in-flight
 owner reports. This lets Cancel/Reorder identify a surviving job despite signal
