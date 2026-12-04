@@ -32,6 +32,8 @@ Computer empires plan during the usual host-side calculation.
    **Open year …** when ready. The previous year's draft is retained under
    `network-drafts` in the application's local data directory. Reconnecting
    restores a local draft for the same turn when its identity still matches.
+   One local session edits a given player and year at a time. Close that
+   session before opening the same draft in a second instance.
    Draft files with a known base revision use orders v65. Ordinary file
    exchange and network submissions still use v64. A restored v64 draft
    requires confirmation when the host already has accepted orders.

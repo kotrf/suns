@@ -6,6 +6,7 @@
 #include "network_client.hpp"
 #include <QDir>
 #include <QFileInfo>
+#include <QLockFile>
 #include <QStandardPaths>
 #endif
 
@@ -77,6 +78,9 @@ void GameSession::setNetworkClient(std::unique_ptr<NetworkClient> network)
                 emit networkSubmissionFinished(receivedAt, error);
                 if (!draftError.isEmpty()) emit networkDraftFailed(draftError);
             });
+    } else {
+        networkDraftLock_.reset();
+        networkDraftPath_.clear();
     }
     emit networkChanged();
 }
@@ -94,6 +98,27 @@ QString GameSession::submitNetworkDraft(std::uint32_t baseRevision)
     return error;
 }
 
+bool GameSession::lockNetworkDraft(const SaveGameData& turn, QString& error)
+{
+    const auto path = networkDraftPath(turn.campaignId, turn.pendingOrders.player, turn.state.turn);
+    if (path == networkDraftPath_ && networkDraftLock_) return true;
+    if (path.isEmpty() || !QDir().mkpath(QFileInfo(path).absolutePath())) {
+        error = "Could not create the local network drafts directory.";
+        return false;
+    }
+    auto lock = std::make_unique<QLockFile>(path + ".lock");
+    lock->setStaleLockTime(0); // A live editor may hold the turn for days.
+    if (!lock->tryLock(0)) {
+        error = lock->error() == QLockFile::LockFailedError
+            ? "This network draft is open in another Suns! session. Close that session and try again."
+            : "Could not lock the local network draft.";
+        return false;
+    }
+    networkDraftLock_ = std::move(lock);
+    networkDraftPath_ = path;
+    return true;
+}
+
 bool GameSession::saveNetworkDraft(QString& error, bool force)
 {
     if (!network_ || data_.sessionMode != SessionMode::PlayerTurn || (!force && !networkDraftDirty_))
@@ -104,11 +129,11 @@ bool GameSession::saveNetworkDraft(QString& error, bool force)
     return true;
 }
 
-bool GameSession::writeNetworkDraft(const TurnOrderFileData& packet, QString& error)
+bool GameSession::writeNetworkDraft(const TurnOrderFileData& packet, QString& error) const
 {
     const auto path = networkDraftPath(packet.campaignId, packet.orders.player, packet.turn);
-    if (path.isEmpty() || !QDir().mkpath(QFileInfo(path).absolutePath())) {
-        error = "Could not create the local network drafts directory.";
+    if (!networkDraftLock_ || path != networkDraftPath_) {
+        error = "Could not save the network draft for the open turn.";
         return false;
     }
     return write_turn_order_file(path, packet, error);
@@ -116,11 +141,10 @@ bool GameSession::writeNetworkDraft(const TurnOrderFileData& packet, QString& er
 
 QString GameSession::restoreNetworkDraft(SaveGameData& turn, std::optional<std::uint32_t>& baseRevision) const
 {
-    const auto path = networkDraftPath(turn.campaignId, turn.pendingOrders.player, turn.state.turn);
-    if (path.isEmpty() || !QFileInfo::exists(path)) return {};
+    if (!QFileInfo::exists(networkDraftPath_)) return {};
     TurnOrderFileData draft;
     QString error;
-    if (!read_turn_order_file(path, draft, error)) return error;
+    if (!read_turn_order_file(networkDraftPath_, draft, error)) return error;
     if (draft.campaignId != turn.campaignId || draft.turn != turn.state.turn
         || draft.turnToken != turn.turnToken || draft.orders.player != turn.pendingOrders.player)
         return "The local draft belongs to a different campaign snapshot.";

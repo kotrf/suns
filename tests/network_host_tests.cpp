@@ -4,6 +4,7 @@
 
 #include <QBuffer>
 #include <QCoreApplication>
+#include <QDataStream>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -21,6 +22,7 @@
 #include <QApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QFileDialog>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
@@ -300,8 +302,10 @@ void resumesBeforeResolution(const QString& program)
 }
 
 #ifdef SUNS_NETWORK_PLAY
-void connectWindow(MainWindow& window, const HostProcess& host, PlayerId player)
+void connectWindow(MainWindow& window, const HostProcess& host, PlayerId player, bool shouldOpen = true)
 {
+    const auto session = window.session();
+    const auto generation = session->documentGeneration();
     eventually([&] { return window.findChild<QAction*>("connectToNetworkHostAction") != nullptr; }, "File menu installed");
     auto* connect = window.findChild<QAction*>("connectToNetworkHostAction");
     check(connect != nullptr, "File menu has Connect to host");
@@ -319,8 +323,12 @@ void connectWindow(MainWindow& window, const HostProcess& host, PlayerId player)
         dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
     });
     connect->trigger();
-    check(window.session()->networkClient() && window.session()->pendingOrders().player == player,
-        "desktop loads its signed-in player's turn");
+    if (shouldOpen) {
+        check(session->networkClient() && session->pendingOrders().player == player
+            && session->documentGeneration() != generation, "desktop loads its signed-in player's turn");
+    } else {
+        check(session->documentGeneration() == generation, "blocked connection preserves the active document");
+    }
 }
 
 QString draftPath(const TurnOrderFileData& draft)
@@ -328,6 +336,31 @@ QString draftPath(const TurnOrderFileData& draft)
     const auto name = QString("network-drafts/%1-p%2-y%3.sunsorders")
         .arg(QString::number(qulonglong(draft.campaignId), 16)).arg(draft.orders.player).arg(qulonglong(draft.turn));
     return QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).filePath(name);
+}
+
+void checkPortableExport(MainWindow& window, const TurnOrderFileData& draft, const QString& path)
+{
+    auto* action = window.findChild<QAction*>("exportTurnOrdersAction");
+    check(action != nullptr, "File menu has Export pending orders");
+    QTimer::singleShot(0, &window, [&] {
+        if (auto* file = qobject_cast<QFileDialog*>(QApplication::activeModalWidget())) {
+            file->selectFile(path);
+            QMetaObject::invokeMethod(file, "accept", Qt::DirectConnection);
+        }
+    });
+    action->trigger();
+
+    QFile file(path);
+    check(file.open(QIODevice::ReadOnly), "portable export wrote an orders file");
+    QDataStream stream(&file);
+    quint32 magic{}, version{};
+    stream >> magic >> version;
+    check(magic == 0x534F5244u && version == 64, "File export uses the PBEM v64 format");
+    TurnOrderFileData exported;
+    QString error;
+    check(read_turn_order_file(path, exported, error) && !exported.networkOrdersRevision
+        && exported.descriptions == draft.descriptions && exported.turnToken == draft.turnToken,
+        "portable file keeps the orders and turn identity without draft metadata");
 }
 
 template<class Choose>
@@ -509,6 +542,50 @@ void desktopRevisionConflict(const QString& program)
     window.close();
     QFile::remove(path);
 }
+
+void desktopDraftOwnership(const QString& program)
+{
+    QTemporaryDir directory;
+    check(directory.isValid(), "concurrent desktop test directory");
+    HostProcess host(program, directory.path());
+    host.start();
+    MainWindow second;
+    second.installUiPolish();
+    connectWindow(second, host, 2);
+    auto* secondNetwork = second.session()->networkClient();
+    TurnOrderFileData draft;
+    {
+        MainWindow first;
+        first.installUiPolish();
+        connectWindow(first, host, 1);
+        const auto session = first.session();
+        const auto home = session->state().fleets.front().position;
+        check(first.appendCoordinateWaypoint({home.x + 10, home.y}, 3, {}), "edit the first instance's plan");
+        const auto path = draftPath(session->pendingTurnOrders());
+        eventually([&] { return QFile::exists(path); }, "the first instance autosaved the route");
+
+        connectWindow(second, host, 1, false);
+        check(second.session()->networkClient() == secondNetwork && second.session()->pendingOrders().player == 2
+            && second.statusBar()->currentMessage().contains("open in another Suns! session"),
+            "duplicate editor is blocked while the second instance keeps its own slot");
+
+        draft = session->pendingTurnOrders();
+        checkPortableExport(first, draft, directory.filePath("portable.sunsorders"));
+        TurnOrderFileData saved;
+        QString error;
+        check(read_turn_order_file(path, saved, error) && saved.descriptions == draft.descriptions
+            && saved.networkOrdersRevision == 0, "the first instance still owns the revisioned draft");
+        check(first.appendCoordinateWaypoint({home.x + 20, home.y}, 3, {}), "edit immediately before closing");
+        draft = session->pendingTurnOrders();
+        check(first.close(), "close preserves the final edit before releasing the draft");
+    }
+    connectWindow(second, host, 1);
+    check(second.session()->pendingDescriptions() == draft.descriptions
+        && second.session()->pendingTurnOrders().networkOrdersRevision == 0,
+        "the next instance restores the most recent edits and their revision");
+    second.close();
+    QFile::remove(draftPath(draft));
+}
 #endif
 } // namespace
 
@@ -531,6 +608,7 @@ int main(int argc, char** argv)
 #ifdef SUNS_NETWORK_PLAY
         desktopRoundtrip(program);
         desktopRevisionConflict(program);
+        desktopDraftOwnership(program);
 #endif
         std::cout << "Suns! network host tests passed\n";
         return 0;

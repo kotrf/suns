@@ -266,7 +266,7 @@ private:
     void connectToNetworkHost();
     void refreshNetworkControls();
     void showNetworkStatus();
-    void openNetworkTurn(bool joining = false);
+    void openNetworkTurn(std::unique_ptr<NetworkClient> joining = {});
     void submitNetworkOrders();
     bool preserveNetworkDraft();
     bool leaveNetworkGame();

@@ -135,6 +135,7 @@ bool MainWindow::installSaveMenuBootstrap()
         fileMenu->addSeparator();
 
         auto* exportOrdersAction = fileMenu->addAction("&Export pending orders…");
+        exportOrdersAction->setObjectName("exportTurnOrdersAction");
         exportOrdersAction->setToolTip("Write this player's current orders to a portable .sunsorders file");
         connect(exportOrdersAction, &QAction::triggered, this, [this] { exportTurnOrders(); });
 
@@ -338,7 +339,9 @@ void MainWindow::exportTurnOrders()
     if (QFileInfo(path).suffix().isEmpty()) path += ".sunsorders";
 
     QString error;
-    if (!write_turn_order_file(path, session_->pendingTurnOrders(), error)) {
+    auto packet = session_->pendingTurnOrders();
+    packet.networkOrdersRevision.reset();
+    if (!write_turn_order_file(path, packet, error)) {
         QMessageBox::warning(this, "Export Orders Failed", error);
         statusBar()->showMessage("Order export failed", 3000);
         return;

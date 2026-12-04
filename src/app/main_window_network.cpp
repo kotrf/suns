@@ -96,10 +96,9 @@ void MainWindow::connectToNetworkHost()
             join->setEnabled(true);
         }
     });
-    if (dialog.exec() != QDialog::Accepted || !preserveNetworkDraft()) return;
+    if (dialog.exec() != QDialog::Accepted) return;
     network->disconnect(&dialog);
-    session_->setNetworkClient(std::move(network));
-    openNetworkTurn(true);
+    openNetworkTurn(std::move(network));
 }
 
 void MainWindow::refreshNetworkControls()
@@ -211,11 +210,11 @@ bool MainWindow::leaveNetworkGame()
     return true;
 }
 
-void MainWindow::openNetworkTurn(bool joining)
+void MainWindow::openNetworkTurn(std::unique_ptr<NetworkClient> joining)
 {
-    auto* network = session_->networkClient();
+    auto* network = joining ? joining.get() : session_->networkClient();
     if (!network || !network->availableTurn() || network->submitting() || !preserveNetworkDraft()
-        || network != session_->networkClient()) return;
+        || (!joining && network != session_->networkClient())) return;
     const auto* offered = network->availableTurn();
     if (!offered) return;
     const auto& saved = offered->save;
@@ -223,6 +222,10 @@ void MainWindow::openNetworkTurn(bool joining)
         && saved.pendingOrders.player == pendingOrders_.player;
     const bool reload = !joining && samePlayer && saved.state.turn == state_.turn;
     QString warning;
+    if (!session_->lockNetworkDraft(saved, warning)) {
+        statusBar()->showMessage(warning, 9000);
+        return;
+    }
     if (reload) {
         // Open host orders explicitly replaces this year's local draft.
         const TurnOrderFileData draft{saved.campaignId, saved.state.turn, saved.turnToken,
@@ -234,6 +237,7 @@ void MainWindow::openNetworkTurn(bool joining)
     }
     auto received = network->openAvailableTurn();
     if (!received) return;
+    if (joining) session_->setNetworkClient(std::move(joining));
     auto& next = received->save;
     if (samePlayer) {
         if (selection_.star && find_star(next.state, *selection_.star)) next.selectedStar = selection_.star;

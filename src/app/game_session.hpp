@@ -9,6 +9,7 @@
 #include <utility>
 
 class QDateTime;
+class QLockFile;
 class QTimer;
 
 namespace suns {
@@ -118,11 +119,14 @@ private:
     void setNetworkClient(std::unique_ptr<NetworkClient>);
     void setNetworkOrdersRevision(std::optional<std::uint32_t>);
     QString submitNetworkDraft(std::uint32_t baseRevision);
+    bool lockNetworkDraft(const SaveGameData&, QString& error);
     bool saveNetworkDraft(QString& error, bool force = false);
-    static bool writeNetworkDraft(const TurnOrderFileData&, QString& error);
+    bool writeNetworkDraft(const TurnOrderFileData&, QString& error) const;
     QString restoreNetworkDraft(SaveGameData&, std::optional<std::uint32_t>& baseRevision) const;
     std::unique_ptr<NetworkClient> network_;
     QTimer* networkDraftTimer_{};
+    std::unique_ptr<QLockFile> networkDraftLock_;
+    QString networkDraftPath_;
     std::optional<std::uint32_t> networkOrdersRevision_;
     bool networkDraftDirty_{};
     bool networkReceiptUpdatesDraft_{};
