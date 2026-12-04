@@ -1,37 +1,160 @@
 #include "game_session.hpp"
 #include "suns/communications.hpp"
 #include <algorithm>
-#include <QRandomGenerator>
+
+#ifdef SUNS_NETWORK_PLAY
+#include "network_client.hpp"
+#include <QDir>
+#include <QFileInfo>
+#include <QLockFile>
+#include <QStandardPaths>
+#endif
 
 namespace suns {
-namespace {
-std::uint64_t exchangeId()
-{
-    std::uint64_t value{};
-    while (!value) value = QRandomGenerator::global()->generate64();
-    return value;
-}
-}
 GameSession::GameSession() : QObject(nullptr)
 {
     data_.state = generate_campaign(data_.galaxyConfig, {{"Terrans", RacePreset::Terran}});
     resetExchangeIdentity();
+#ifdef SUNS_NETWORK_PLAY
+    networkDraftTimer_ = new QTimer(this);
+    networkDraftTimer_->setSingleShot(true);
+    networkDraftTimer_->setInterval(750);
+    connect(networkDraftTimer_, &QTimer::timeout, this, [this] {
+        QString error;
+        if (!saveNetworkDraft(error)) emit networkDraftFailed(error);
+    });
+#endif
 }
+GameSession::~GameSession() = default;
+
 void GameSession::resetExchangeIdentity()
 {
-    data_.campaignId = exchangeId();
+    data_.campaignId = new_exchange_id();
     rotateTurnToken();
 }
 void GameSession::rotateTurnToken()
 {
-    data_.turnToken = exchangeId();
-    data_.playerTokens.clear();
-    if (data_.sessionMode == SessionMode::Host) {
-        for (const auto& player : data_.state.players)
-            if (player.controller == PlayerController::Human) data_.playerTokens[player.id] = exchangeId();
-        data_.turnToken = data_.playerTokens.at(data_.pendingOrders.player);
-    }
+    auto tokens = new_turn_exchange_tokens(data_.state, data_.sessionMode, data_.pendingOrders.player);
+    data_.turnToken = tokens.local;
+    data_.playerTokens = std::move(tokens.players);
 }
+
+TurnOrderFileData GameSession::pendingTurnOrders() const
+{
+    TurnOrderFileData packet{data_.campaignId, data_.state.turn, data_.turnToken, data_.pendingOrders, data_.pendingDescriptions};
+#ifdef SUNS_NETWORK_PLAY
+    packet.networkOrdersRevision = networkOrdersRevision_;
+#endif
+    return packet;
+}
+
+#ifdef SUNS_NETWORK_PLAY
+namespace {
+QString networkDraftPath(std::uint64_t campaign, PlayerId player, std::uint64_t year)
+{
+    const auto directory = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    if (directory.isEmpty()) return {};
+    return QDir(directory).filePath(QString("network-drafts/%1-p%2-y%3.sunsorders")
+        .arg(QString::number(qulonglong(campaign), 16)).arg(player).arg(qulonglong(year)));
+}
+}
+
+void GameSession::setNetworkClient(std::unique_ptr<NetworkClient> network)
+{
+    networkDraftTimer_->stop();
+    networkDraftDirty_ = false;
+    setNetworkOrdersRevision({});
+    network_ = std::move(network);
+    if (network_) {
+        connect(network_.get(), &NetworkClient::changed, this, &GameSession::networkChanged);
+        connect(network_.get(), &NetworkClient::submissionFinished, this,
+            [this](const QDateTime& receivedAt, quint32 revision, const QString& error) {
+                QString draftError;
+                if (std::exchange(networkReceiptUpdatesDraft_, false) && error.isEmpty()) {
+                    networkOrdersRevision_ = revision;
+                    networkDraftDirty_ = true;
+                    saveNetworkDraft(draftError);
+                }
+                emit networkSubmissionFinished(receivedAt, error);
+                if (!draftError.isEmpty()) emit networkDraftFailed(draftError);
+            });
+    } else {
+        networkDraftLock_.reset();
+        networkDraftPath_.clear();
+    }
+    emit networkChanged();
+}
+
+void GameSession::setNetworkOrdersRevision(std::optional<std::uint32_t> revision)
+{
+    networkOrdersRevision_ = revision;
+    networkReceiptUpdatesDraft_ = false; // A receipt for the replaced plan cannot rebase this one.
+}
+
+QString GameSession::submitNetworkDraft(std::uint32_t baseRevision)
+{
+    const auto error = network_->submit(pendingTurnOrders(), baseRevision);
+    if (error.isEmpty()) networkReceiptUpdatesDraft_ = true;
+    return error;
+}
+
+bool GameSession::lockNetworkDraft(const SaveGameData& turn, QString& error)
+{
+    const auto path = networkDraftPath(turn.campaignId, turn.pendingOrders.player, turn.state.turn);
+    if (path == networkDraftPath_ && networkDraftLock_) return true;
+    if (path.isEmpty() || !QDir().mkpath(QFileInfo(path).absolutePath())) {
+        error = "Could not create the local network drafts directory.";
+        return false;
+    }
+    auto lock = std::make_unique<QLockFile>(path + ".lock");
+    lock->setStaleLockTime(0); // A live editor may hold the turn for days.
+    if (!lock->tryLock(0)) {
+        error = lock->error() == QLockFile::LockFailedError
+            ? "This network draft is open in another Suns! session. Close that session and try again."
+            : "Could not lock the local network draft.";
+        return false;
+    }
+    networkDraftLock_ = std::move(lock);
+    networkDraftPath_ = path;
+    return true;
+}
+
+bool GameSession::saveNetworkDraft(QString& error, bool force)
+{
+    if (!network_ || data_.sessionMode != SessionMode::PlayerTurn || (!force && !networkDraftDirty_))
+        return true;
+    if (!writeNetworkDraft(pendingTurnOrders(), error)) return false;
+    networkDraftTimer_->stop();
+    networkDraftDirty_ = false;
+    return true;
+}
+
+bool GameSession::writeNetworkDraft(const TurnOrderFileData& packet, QString& error) const
+{
+    const auto path = networkDraftPath(packet.campaignId, packet.orders.player, packet.turn);
+    if (!networkDraftLock_ || path != networkDraftPath_) {
+        error = "Could not save the network draft for the open turn.";
+        return false;
+    }
+    return write_turn_order_file(path, packet, error);
+}
+
+QString GameSession::restoreNetworkDraft(SaveGameData& turn, std::optional<std::uint32_t>& baseRevision) const
+{
+    if (!QFileInfo::exists(networkDraftPath_)) return {};
+    TurnOrderFileData draft;
+    QString error;
+    if (!read_turn_order_file(networkDraftPath_, draft, error)) return error;
+    if (draft.campaignId != turn.campaignId || draft.turn != turn.state.turn
+        || draft.turnToken != turn.turnToken || draft.orders.player != turn.pendingOrders.player)
+        return "The local draft belongs to a different campaign snapshot.";
+    turn.pendingOrders = std::move(draft.orders);
+    turn.pendingDescriptions = std::move(draft.descriptions);
+    baseRevision = draft.networkOrdersRevision;
+    return {};
+}
+#endif
+
 SaveGameData GameSession::snapshot() const
 {
     SaveGameData save;
@@ -116,6 +239,12 @@ void GameSession::publishPlanning(Change change, QObject* origin)
     if (documentUpdateDepth_) return;
     if (publishedRevision_ != data_.planningRevision) {
         publishedRevision_ = data_.planningRevision;
+#ifdef SUNS_NETWORK_PLAY
+        if (change != Change::Document && network_ && data_.sessionMode == SessionMode::PlayerTurn) {
+            networkDraftDirty_ = true;
+            networkDraftTimer_->start();
+        }
+#endif
         emit changed(change, origin);
     }
     publishSelection(origin);

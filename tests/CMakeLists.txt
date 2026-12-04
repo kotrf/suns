@@ -406,13 +406,8 @@ if(SUNS_BUILD_APP)
     set_tests_properties(suns_wormhole_editor_tests PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
         TIMEOUT 20)
-    add_executable(suns_save_game_tests
-        save_game_tests.cpp
-        ../src/app/save_game.cpp
-        ../src/app/save_game.hpp
-    )
-    target_include_directories(suns_save_game_tests PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
-    target_link_libraries(suns_save_game_tests PRIVATE Qt6::Core Suns::Core)
+    add_executable(suns_save_game_tests save_game_tests.cpp)
+    target_link_libraries(suns_save_game_tests PRIVATE suns_turn_exchange)
     add_test(NAME suns_save_game_tests COMMAND suns_save_game_tests)
     add_executable(suns_workforce_save_tests workforce_save_tests.cpp)
     target_link_libraries(suns_workforce_save_tests PRIVATE suns_app_ui)
@@ -755,4 +750,15 @@ if(TARGET suns_app_ui)
     target_link_libraries(suns_mini4_editor_tests PRIVATE suns_app_ui)
     add_test(NAME suns_mini4_editor_tests COMMAND suns_mini4_editor_tests)
     set_tests_properties(suns_mini4_editor_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
+endif()
+
+if(SUNS_BUILD_NETWORK)
+    add_executable(suns_network_host_tests network_host_tests.cpp)
+    target_link_libraries(suns_network_host_tests PRIVATE suns_network_host suns_network_client)
+    if(TARGET suns_app_ui)
+        target_link_libraries(suns_network_host_tests PRIVATE suns_app_ui)
+    endif()
+    add_dependencies(suns_network_host_tests suns-host)
+    add_test(NAME suns_network_host_tests COMMAND suns_network_host_tests $<TARGET_FILE:suns-host>)
+    set_tests_properties(suns_network_host_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 90)
 endif()

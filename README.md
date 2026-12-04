@@ -17,6 +17,7 @@ The simulation is deliberately separated from the desktop UI:
 
 - `src/core` — deterministic, headless game model and turn processing.
 - `src/app` — Qt 6 Widgets desktop application.
+- `src/network` — the headless `suns-host` process and client turn exchange.
 - `tests` — headless simulation tests.
 - `docs` — design direction and project notes.
 
@@ -28,7 +29,7 @@ This keeps the core suitable for AI simulation, replays, multiplayer/PBEM and au
 
 ## Build
 
-Requirements: C++20 compiler, CMake 3.24+, Qt 6.4+ (for the desktop app).
+Requirements: C++20 compiler, CMake 3.24+, and Qt 6.4+ with Widgets and Network.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
@@ -49,6 +50,18 @@ cmake -S . -B build -DSUNS_BUILD_APP=OFF
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
+
+Build just the network host with `-DSUNS_BUILD_APP=OFF -DSUNS_BUILD_NETWORK=ON`
+in a separate build directory. It uses Qt Core and Network. A desktop build
+with a Widgets-only Qt SDK can use `-DSUNS_BUILD_NETWORK=OFF`.
+
+## Network multiplayer
+
+Create a host save in Suns!, initialize `suns-host` with it, and give each
+human player their invitation code. Players join through **File → Connect to
+host…** and send their orders directly from the client. The host calculates
+the next year when all humans have submitted. See the
+[local and VPS setup](docs/network-host.md).
 
 ## Current playable loop
 

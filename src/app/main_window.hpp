@@ -260,6 +260,17 @@ private:
     void openGame();
     bool saveGameToPath(const QString& path);
     bool loadGameFromPath(const QString& path);
+    void installGame(SaveGameData loaded, const QString& path);
+#ifdef SUNS_NETWORK_PLAY
+    void setupNetworkControls();
+    void connectToNetworkHost();
+    void refreshNetworkControls();
+    void showNetworkStatus();
+    void openNetworkTurn(std::unique_ptr<NetworkClient> joining = {});
+    void submitNetworkOrders();
+    bool preserveNetworkDraft();
+    bool leaveNetworkGame();
+#endif
     void exportTurnOrders();
     void importTurnOrders();
     void resetTurnExchangeIdentity();
@@ -425,6 +436,10 @@ private:
     QPushButton* loadColonistsButton_{};
     QPushButton* colonizeButton_{};
     QPushButton* endTurnButton_{};
+#ifdef SUNS_NETWORK_PLAY
+    QPushButton* networkStatusButton_{};
+    QPushButton* networkOpenTurnButton_{};
+#endif
     QDockWidget* turnMessagesDock_{};
     QDialog* historyDialog_{};
     QPointer<QDialog> fleetSummaryDialog_;
