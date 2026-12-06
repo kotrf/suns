@@ -4,6 +4,7 @@
 #include "station_details_dialog.hpp"
 #include "native_orbital_ui.hpp"
 #include "suns/campaign.hpp"
+#include "suns/exotic_materials.hpp"
 #include "suns/production.hpp"
 #include "suns/stations.hpp"
 #include "suns/planetary_recovery.hpp"
@@ -410,6 +411,39 @@ void MainWindow::refreshColonyWorkspace()
             item->setToolTip(column, QString("%1 • Stock: %2 kt • Current-year mining before cargo: %3 kt • Concentration: %4 • %5")
                 .arg(item->text(0), item->text(1), item->text(2), item->text(3),
                     geologyAge.isEmpty() ? ageText : ageText + " • " + geologyAge));
+    }
+    const auto player = pendingOrders_.player;
+    const auto crystals = observed ? known_xenocrystal(received, player, observed->id) : std::nullopt;
+    auto* crystalRow = table->topLevelItem(3);
+    if (crystals && crystals->depositSurveyed && crystals->site.original) {
+        if (!crystalRow) {
+            crystalRow = new QTreeWidgetItem(table);
+            crystalRow->setText(0, "Xenocrystal");
+            crystalRow->setForeground(0, QColor("#c4a7e7"));
+            crystalRow->setText(3, "—");
+        }
+        const auto owner = known_planet_owner(received, player, observed->id);
+        const auto* afterCargo = find_planet(planned, observed->id);
+        const auto& projected = afterCargo ? *afterCargo : *observed;
+        const bool stockKnown = owner && (*owner == player || *owner == 0);
+        crystalRow->setText(1, stockKnown ? QString::number(projected.xenocrystal.surface) : "—");
+        QString rate = "—";
+        if (!crystals->site.remaining) rate = "0";
+        else if (owner == player && crystals->colony && crystals->colony->owner == player)
+            rate = QString::number(known_colony_xenocrystal_rate(planned, player, projected));
+        crystalRow->setText(2, rate);
+
+        auto detail = QString("%1 of %2 kt remain underground (survey year %3).")
+            .arg(crystals->site.remaining).arg(crystals->site.original).arg(qulonglong(crystals->depositObservedTurn));
+        if (stockKnown) {
+            detail += QString("\n%1 kt on the surface in the year %2 report.")
+                .arg(crystals->site.surface).arg(qulonglong(crystals->observedTurn));
+            if (projected.xenocrystal.surface != crystals->site.surface)
+                detail += QString("\n%1 kt after accepted orders.").arg(projected.xenocrystal.surface);
+        }
+        for (int column = 0; column < table->columnCount(); ++column) crystalRow->setToolTip(column, detail);
+    } else {
+        delete crystalRow;
     }
     fitMineralRows(table);
 }
