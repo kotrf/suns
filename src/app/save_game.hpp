@@ -11,6 +11,8 @@
 #include <map>
 #include <vector>
 
+class QIODevice;
+
 namespace suns {
 
 enum class SessionMode : std::uint8_t { Solo, Host, PlayerTurn };
@@ -33,21 +35,35 @@ struct SaveGameData {
     bool migratedPopulation{}; // Read-time information; not persisted.
 };
 
-// Transport-neutral payload for PBEM today and a host/server transport later.
-// It deliberately contains orders only, never the authoritative GameState.
+// Shared PBEM and network payload. It contains orders and their exchange identity.
 struct TurnOrderFileData {
     std::uint64_t campaignId{};
     std::uint64_t turn{};
     std::uint64_t turnToken{};
     PlayerOrders orders;
     QStringList descriptions;
+    std::optional<std::uint32_t> networkOrdersRevision; // Base revision in a saved network draft.
 };
 
 // Returns a reason without modifying the inbox. Reimport replaces a player's
 // submission only after the caller explicitly chooses to do so.
 [[nodiscard]] QString validate_turn_submission(
-    const SaveGameData& host, const TurnOrderFileData& packet);
+    const SaveGameData& host, const TurnOrderFileData& packet,
+    std::optional<PlayerId> authenticatedPlayer = std::nullopt);
 [[nodiscard]] SaveGameData make_player_turn(const SaveGameData& host, PlayerId player);
+
+struct TurnExchangeTokens {
+    std::uint64_t local{};
+    std::map<PlayerId, std::uint64_t> players;
+};
+
+[[nodiscard]] std::uint64_t new_exchange_id();
+[[nodiscard]] TurnExchangeTokens new_turn_exchange_tokens(const GameState&, SessionMode, PlayerId localPlayer);
+
+[[nodiscard]] bool write_save_game(QIODevice&, const SaveGameData&, QString& errorMessage);
+[[nodiscard]] bool read_save_game(QIODevice&, SaveGameData&, QString& errorMessage);
+[[nodiscard]] bool write_turn_orders(QIODevice&, const TurnOrderFileData&, QString& errorMessage);
+[[nodiscard]] bool read_turn_orders(QIODevice&, TurnOrderFileData&, QString& errorMessage);
 
 [[nodiscard]] bool write_save_game_file(
     const QString& filePath,

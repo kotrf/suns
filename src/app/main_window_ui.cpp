@@ -802,6 +802,7 @@ void MainWindow::installUiPolish()
 
     auto updateCommandContext = [this, selectionDistance, planetInfo, fleetInfo, endTurnAction] {
         endTurnAction->setText(endTurnButton_->text());
+        endTurnAction->setEnabled(endTurnButton_->isEnabled());
         if (planetInfo) planetInfo->setText(selectedPlanetPanelSummary());
         if (fleetInfo) fleetInfo->setText(selectedFleetPanelSummary());
         refreshFleetCompositionTable();
@@ -1005,6 +1006,12 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
 
 void MainWindow::closeEvent(QCloseEvent* event)
 {
+#ifdef SUNS_NETWORK_PLAY
+    if (!preserveNetworkDraft()) {
+        event->ignore();
+        return;
+    }
+#endif
     setMapExpanded(false);
     shuttingDown_ = true;
     mapSelectionRebuildPending_ = false;
