@@ -8,13 +8,17 @@
 #include "suns/production.hpp"
 #include "suns/player_knowledge.hpp"
 #include "suns/equipment.hpp"
+#include "suns/ship_refit.hpp"
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <unordered_set>
 
 namespace suns::computer_detail {
 namespace {
+constexpr double kBeamUpgradeFactor = 1.25;
+
 double mining_rate(const GameState& state,const Fleet& fleet)
 {
     double result=0;
@@ -47,10 +51,7 @@ std::optional<ShipComponentType> station_equipment(const GameState& s,PlayerId o
     for(const auto& tech:equipment_technologies()) {
         if(tech.kind!=kind || !component_available_to_player(s,owner,tech.component))continue;
         const auto spec=component_spec(tech.component);
-        // Stations cannot close the initial one-unit gap to an attacking fleet.
-        // A range-zero melee beam cannot supply their baseline defense.
-        const auto value=kind==ShipComponentKind::BeamWeapon
-            ? (spec.shieldOnly || !spec.weaponRange?0:spec.weaponPower*(1+0.2*spec.weaponRange)) : spec.shields;
+        const auto value=kind==ShipComponentKind::BeamWeapon ? defensive_beam_score(spec) : spec.shields;
         if(value>score){score=value;best=tech.component;}
     }
     return best;
@@ -76,6 +77,45 @@ std::optional<StationConstruction> station_improvement(const GameState& s,const 
     StationConstruction work{fit,station->id};
     if(fit==original || !station_construction_valid(s,p,work))return {};
     return work;
+}
+
+bool needs_weapons_research(const GameState& state, const Player& player)
+{
+    constexpr auto weaponsIndex = std::size_t(ResearchField::Weapons);
+    const auto& levels = player.technology.levels;
+    if (levels[weaponsIndex] < 3) return true;
+    // Use delivered threats to advance to better beams. Keep weapon research
+    // within reach of the Energy economy that pays for it.
+    const auto limit = levels[std::size_t(ResearchField::Energy)] + 2;
+    const auto current = station_equipment(state, player.id, ShipComponentKind::BeamWeapon);
+    const auto score = current ? defensive_beam_score(component_spec(*current)) : 0;
+    for (const auto& tech : equipment_technologies()) {
+        const auto value = defensive_beam_score(tech.effects);
+        if (tech.kind != ShipComponentKind::BeamWeapon || tech.levels[weaponsIndex] <= levels[weaponsIndex]
+            || tech.levels[weaponsIndex] > limit || value <= 0 || value < kBeamUpgradeFactor * score
+            || !equipment_access_applicable(state, player.id, tech)) continue;
+        auto required = tech.levels;
+        required[weaponsIndex] = 0;
+        if (std::equal(required.begin(), required.end(), levels.begin(), std::less_equal<>{})) return true;
+    }
+    return false;
+}
+
+ShipComponentType upgraded_beam(ShipComponentType component, const std::vector<const EquipmentTechnology*>& beams)
+{
+    const auto original = component_spec(component);
+    const auto score = defensive_beam_score(original);
+    if (original.kind != ShipComponentKind::BeamWeapon || !score) return component;
+    auto best = component;
+    auto bestScore = score;
+    for (const auto* beam : beams) {
+        const auto value = defensive_beam_score(beam->effects);
+        if (beam->effects.weaponRange < original.weaponRange || (original.gatling && !beam->effects.gatling)
+            || value < kBeamUpgradeFactor * score || value <= bestScore) continue;
+        best = beam->component;
+        bestScore = value;
+    }
+    return best;
 }
 }
 
@@ -127,7 +167,7 @@ void plan_native_civilization(const PlayerView& view,ComputerTurnPlan& plan,std:
         && technology_level(state,view.player,ResearchField::Construction)>=6
         && technology_level(state,view.player,ResearchField::Propulsion)>=3)
     {
-        if (!threatened.empty() && technology_level(state,view.player,ResearchField::Weapons)<3)
+        if (!threatened.empty() && needs_weapons_research(state, *player))
             focus=ResearchField::Weapons;
         for(const auto* p:colonies)if(const auto next=needed_housing(*p,*native_orbital_station(state,*p));
             next && !station_hull_available(state,view.player,*next))focus=ResearchField::Construction;
@@ -180,25 +220,43 @@ void plan_native_civilization(const PlayerView& view,ComputerTurnPlan& plan,std:
         return rate;
     };
     const auto needed_rate=[&](const Planet& p) {
-        return (std::ceil(double(p.nativeOrbit.population)/25000.0)+0.25)*100/support_concentration(p);
+        return (std::ceil(double(p.nativeOrbit.population)/kNativeSupportPopulationPerUnit)+0.25)*100/support_concentration(p);
+    };
+    // Commitments count toward the destination's future supply. They cannot
+    // replace the working miners a source colony needs until after arrival.
+    const auto can_release_miner = [&](const Fleet& fleet, const Planet& source) {
+        double working = 0;
+        for (const auto& other : state.fleets) {
+            if (other.owner != view.player || other.id == fleet.id || other.task != FleetTask::RemoteMining
+                || other.destination || !other.pendingCommands.empty() || other.telemetry.observedTurn != state.turn
+                || other.telemetry.task != FleetTask::RemoteMining
+                || !same_position(other.telemetry.position, fleet.telemetry.position)
+                || std::any_of(goals.begin(), goals.end(), [&](const auto& goal) {
+                    return goal.fleet == other.id && goal.target != source.star;
+                })) continue;
+            working += mining_rate(state, other);
+        }
+        return working >= needed_rate(source);
     };
     const auto can_spare_miner = [&] {
         return std::any_of(state.fleets.begin(), state.fleets.end(), [&](const auto& fleet) {
             if (fleet.owner != view.player || fleet.task != FleetTask::RemoteMining || fleet.destination
-                || fleet.telemetry.observedTurn != state.turn || reserved(fleet.id)) return false;
+                || !fleet.pendingCommands.empty() || fleet.telemetry.observedTurn != state.turn
+                || fleet.telemetry.task != FleetTask::RemoteMining || reserved(fleet.id)) return false;
             const auto* local = colony_at(state, view.player, fleet.position);
-            return local && assigned_rate(*local) - mining_rate(state, fleet) >= needed_rate(*local);
+            return local && can_release_miner(fleet, *local);
         });
     };
     for(const auto& original:state.fleets) {
-        if(original.owner!=view.player || original.outpost!=OutpostKind::None || reserved(original.id))continue;
+        if(original.owner!=view.player || original.outpost!=OutpostKind::None || !original.pendingCommands.empty()
+            || reserved(original.id))continue;
         const bool mining=original.task==FleetTask::RemoteMining && original.telemetry.task==FleetTask::RemoteMining
             && original.telemetry.observedTurn==state.turn && !original.destination;
         if(!mining && (!idle(original) || !confirmed_idle(original,0)))continue;
         auto fleet=original;fleet.position=fleet.telemetry.position;budget_initial_depot_service(state,fleet);
         if(mining_rate(state,fleet)>0) {
             const auto* local=colony_at(state,view.player,fleet.position);
-            if(mining && (!local || assigned_rate(*local)-mining_rate(state,fleet)<needed_rate(*local)))continue;
+            if(mining && (!local || !can_release_miner(original,*local)))continue;
             const Planet* target=nullptr;double best=std::numeric_limits<double>::infinity();
             for(const auto* p:colonies) {
                 const auto* star=find_star(state,p->star);if(!star)continue;
@@ -235,6 +293,8 @@ void plan_native_civilization(const PlayerView& view,ComputerTurnPlan& plan,std:
     std::unordered_set<StarId> covered;
     std::unordered_set<StarId> stationed;
     std::vector<const Fleet*> idleGuards;
+    std::vector<const Fleet*> refitCandidates;
+    const auto refitting = fleets_under_refit(state);
     for (const auto* guard : guards) {
         const auto assignment = std::find_if(goals.begin(), goals.end(), [&](const auto& goal) {
             return goal.fleet == guard->id;
@@ -242,7 +302,10 @@ void plan_native_civilization(const PlayerView& view,ComputerTurnPlan& plan,std:
         const auto issuedTurn = assignment == goals.end() ? 0 : assignment->issuedTurn;
         const bool stationary = idle(*guard) && confirmed_idle(*guard, issuedTurn) && guard->pendingCommands.empty();
         if (assignment == goals.end()) {
-            if (stationary) idleGuards.push_back(guard);
+            if (stationary) {
+                idleGuards.push_back(guard);
+                refitCandidates.push_back(guard);
+            }
             continue;
         }
         if (assignment->kind != ComputerFleetGoalKind::Defend) continue;
@@ -250,8 +313,10 @@ void plan_native_civilization(const PlayerView& view,ComputerTurnPlan& plan,std:
         // An incoming assignment reserves its destination. Relieving a local
         // defender also requires a received arrival.
         const auto* target = find_star(state, assignment->target);
-        if (stationary && target && same_position(guard->telemetry.position, target->position))
+        if (stationary && target && same_position(guard->telemetry.position, target->position)) {
             stationed.insert(target->id);
+            refitCandidates.push_back(guard);
+        }
     }
     std::vector<const Fleet*> available;
     for (const auto* guard : idleGuards) {
@@ -260,7 +325,8 @@ void plan_native_civilization(const PlayerView& view,ComputerTurnPlan& plan,std:
                 return star->id == local->star;
             }) && stationed.insert(local->star).second) {
             covered.insert(local->star);
-        } else if (guard->telemetry.observedTurn == state.turn && guard->damagePercent <= 40) {
+        } else if (guard->telemetry.observedTurn == state.turn && guard->damagePercent <= 40
+            && !refitting.contains(guard->id)) {
             available.push_back(guard);
         }
     }
@@ -289,37 +355,34 @@ void plan_native_civilization(const PlayerView& view,ComputerTurnPlan& plan,std:
         {ShipComponentType::QuickJump5,ShipComponentType::RhinoScanner}};
     const ShipDesign founder{state.nextShipDesignId,view.player,"Orbital Settler",ShipHullType::ColonyShip,
         {ShipComponentType::QuickJump5,ShipComponentType::OrbitalConstructionModule}};
-    const auto queue_ship=[&](const Planet& p,const ShipDesign& design) {
+    const auto design_target = [&](const ShipDesign& design) -> std::pair<ShipDesignId, std::string> {
         const auto existing=std::find_if(state.shipDesigns.begin(),state.shipDesigns.end(),[&](const auto& d){
-            return !d.retired && d.owner==view.player && d.name==design.name && d.components==design.components
+            return !d.retired && d.owner==view.player && d.components==design.components
                 && d.hull==design.hull && (design.placements.empty() || d.placements==design.placements);
         });
-        if (existing!=state.shipDesigns.end()) {
-            plan.orders.orders.push_back(QueueShipDesignOrder{p.id,existing->id});
-        } else {
-            // Two yards can select different fits with the same hull, engine and weapon name.
-            const auto matching = std::find_if(plan.orders.orders.begin(), plan.orders.orders.end(), [&](const auto& order) {
+        if (existing != state.shipDesigns.end()) return {existing->id, {}};
+        // Two yards can request the same blueprint, or different fits with the same name.
+        for (const auto& order : plan.orders.orders)
+            if (const auto* create = std::get_if<CreateShipDesignOrder>(&order);
+                create && create->hull == design.hull && create->components == design.components
+                && create->placements == design.placements) return {0, create->name};
+        const auto name_taken = [&](const std::string& name) {
+            return std::any_of(state.shipDesigns.begin(), state.shipDesigns.end(), [&](const auto& d) {
+                return !d.retired && d.owner == view.player && d.name == name;
+            }) || std::any_of(plan.orders.orders.begin(), plan.orders.orders.end(), [&](const auto& order) {
                 const auto* create = std::get_if<CreateShipDesignOrder>(&order);
-                return create && create->hull == design.hull && create->components == design.components
-                    && create->placements == design.placements;
+                return create && create->name == name;
             });
-            auto name = matching == plan.orders.orders.end()
-                ? design.name : std::get<CreateShipDesignOrder>(*matching).name;
-            if (matching == plan.orders.orders.end()) {
-                const auto name_taken = [&](const std::string& candidate) {
-                    return std::any_of(state.shipDesigns.begin(), state.shipDesigns.end(), [&](const auto& d) {
-                        return !d.retired && d.owner == view.player && d.name == candidate;
-                    }) || std::any_of(plan.orders.orders.begin(), plan.orders.orders.end(), [&](const auto& order) {
-                        const auto* create = std::get_if<CreateShipDesignOrder>(&order);
-                        return create && create->name == candidate;
-                    });
-                };
-                for (unsigned suffix = 2; name_taken(name); ++suffix)
-                    name = design.name.substr(0, 40) + " " + std::to_string(suffix);
-                plan.orders.orders.push_back(CreateShipDesignOrder{name,design.hull,design.components,design.placements});
-            }
-            plan.orders.orders.push_back(QueueShipDesignOrder{p.id,0,name});
-        }
+        };
+        auto name = design.name;
+        for (unsigned suffix = 2; name_taken(name); ++suffix)
+            name = design.name.substr(0, 40) + " " + std::to_string(suffix);
+        plan.orders.orders.push_back(CreateShipDesignOrder{name,design.hull,design.components,design.placements});
+        return {0, std::move(name)};
+    };
+    const auto queue_ship=[&](const Planet& p,const ShipDesign& design) {
+        auto [id, name] = design_target(design);
+        plan.orders.orders.push_back(QueueShipDesignOrder{p.id, id, std::move(name)});
         explain(reason,"Build paid "+design.name+" at colony "+std::to_string(p.id));
     };
     const auto build=[&](const Planet& p,const ShipDesign& design,MineralCargo reserve=MineralCargo{}) {
@@ -345,6 +408,10 @@ void plan_native_civilization(const PlayerView& view,ComputerTurnPlan& plan,std:
         if(!mineral_cargo_sufficient(stock,cost))return false;
         queue_ship(p,design);return true;
     };
+    std::vector<const EquipmentTechnology*> beams;
+    if (!threatened.empty()) for (const auto& tech : equipment_technologies())
+        if (tech.kind == ShipComponentKind::BeamWeapon && defensive_beam_score(tech.effects)
+            && component_available_to_player(state, view.player, tech.component)) beams.push_back(&tech);
     for(const auto* p:colonies) {
         // Without a current received queue, wait for evidence rather than
         // duplicating an unacknowledged remote construction command.
@@ -388,34 +455,32 @@ void plan_native_civilization(const PlayerView& view,ComputerTurnPlan& plan,std:
         }
         if(shortage || pendingMiner || miners<2 || !scouts)continue;
         const auto work=station_improvement(state,*p);
-        std::optional<ShipDesign> guard;
-        if (!work && !covered.contains(p->star) && std::find(threatened.begin(), threatened.end(), star) != threatened.end())
-            guard=guard_design(state,*p);
-        if (work || guard) {
-            const auto quote=native_orbital_support_quote(state,*p);
-            if(quote.service!=HabitatService::Normal || !quote.output)continue;
-            const auto workUnits=work ? station_build_cost(work->loadout) : ship_design_cost(*guard);
-            const auto years=std::ceil(double(workUnits)
-                /std::max(1.0,double(quote.output)*(100-allocation)/100));
-            const auto* current=native_orbital_station(state,*p);
-            const auto bill=double((native_orbital_capacity(current->hull)+kNativeSupportPopulationPerUnit-1)
-                /kNativeSupportPopulationPerUnit);
-            const auto completionBill=work ? double((native_orbital_capacity(work->loadout.hull)
-                +kNativeSupportPopulationPerUnit-1)/kNativeSupportPopulationPerUnit) : bill;
-            double producing=0;
-            // Telemetry can predate last year's dispatch. Retained assignments
-            // are HQ intent even when the received fleet still appears to mine here.
-            for(const auto& f:state.fleets)if(f.owner==view.player && f.task==FleetTask::RemoteMining
-                && !f.destination && f.pendingCommands.empty() && !departing.contains(f.id)
-                && std::none_of(goals.begin(),goals.end(),[&](const auto& g){return g.fleet==f.id && g.target!=p->star;})
-                && same_position(f.position,star->position))producing+=mining_rate(state,f);
-            const auto concentration=p->observedConcentration.value_or(MineralCargo{});
+        const bool localThreat = std::find(threatened.begin(), threatened.end(), star) != threatened.end();
+        if (!work && !localThreat) continue;
+        const auto quote=native_orbital_support_quote(state,*p);
+        if (quote.service != HabitatService::Normal || !quote.output) continue;
+        const auto* current=native_orbital_station(state,*p);
+        const auto capacity_bill = [](OrbitalStationHullType hull) {
+            return double((native_orbital_capacity(hull) + kNativeSupportPopulationPerUnit - 1)
+                / kNativeSupportPopulationPerUnit);
+        };
+        const auto bill = capacity_bill(current->hull);
+        double producing=0;
+        // Telemetry can predate last year's dispatch. Retained assignments
+        // are HQ intent even when the received fleet still appears to mine here.
+        for(const auto& f:state.fleets)if(f.owner==view.player && f.task==FleetTask::RemoteMining
+            && !f.destination && f.pendingCommands.empty() && !departing.contains(f.id)
+            && std::none_of(goals.begin(),goals.end(),[&](const auto& g){return g.fleet==f.id && g.target!=p->star;})
+            && same_position(f.position,star->position))producing+=mining_rate(state,f);
+        const auto concentration=p->observedConcentration.value_or(MineralCargo{});
+        const auto can_fund = [&](std::uint32_t workUnits, MineralCargo cost, OrbitalStationHullType hull) {
+            const auto years = std::ceil(double(workUnits) / std::max(1.0, double(quote.output) * (100 - allocation) / 100));
+            const auto completionBill = capacity_bill(hull);
             // The existing hull may fill during construction. Kits refill up
             // to one old-hull bill/year, only until the finite reserve is full.
             const auto remainingYears=std::max(0.0,years-1);
             const auto missingKits=std::max(0.0,kNativeSupportReserveBills*bill-quote.reserveAfter);
             const auto fillingYears=std::min(remainingYears,std::floor(missingKits/bill));
-            auto cost=work ? station_mineral_cost(work->loadout) : ship_design_mineral_cost(*guard);
             const auto reserve=[&](double c) {
                 const auto deficit=[&](double n){return (bill-producing*c/100)*n+std::min(missingKits,bill*n);};
                 // Peak cumulative shortfall occurs at the horizon or either
@@ -425,11 +490,62 @@ void plan_native_civilization(const PlayerView& view,ComputerTurnPlan& plan,std:
             };
             cost.ironium+=reserve(concentration.ironium);cost.boranium+=reserve(concentration.boranium);
             cost.germanium+=reserve(concentration.germanium);
-            if(!mineral_cargo_sufficient(p->minerals,cost))continue;
-            if (work) {
-                plan.orders.orders.push_back(QueueStationOrder{p->id,*work});
-                explain(reason,"Refit paid native station at colony "+std::to_string(p->id));
-            } else queue_ship(*p,*guard);
+            return mineral_cargo_sufficient(p->minerals, cost);
+        };
+        const auto refit_station = [&](const StationConstruction& project) {
+            if (!can_fund(station_build_cost(project.loadout), station_mineral_cost(project.loadout), project.loadout.hull))
+                return false;
+            plan.orders.orders.push_back(QueueStationOrder{p->id, project});
+            explain(reason, "Refit paid native station at colony " + std::to_string(p->id));
+            return true;
+        };
+        const auto modernize_station = [&](StationConstruction project) {
+            const auto previous = project.loadout.components;
+            for (auto& component : project.loadout.components) component = upgraded_beam(component, beams);
+            return project.loadout.components != previous && station_construction_valid(state, *p, project)
+                && refit_station(project);
+        };
+        if (work && ((localThreat && modernize_station(*work)) || refit_station(*work))) continue;
+        if (!localThreat) continue;
+        if (!covered.contains(p->star)) {
+            const auto guard = guard_design(state, *p);
+            if (guard && can_fund(ship_design_cost(*guard), ship_design_mineral_cost(*guard), current->hull)) {
+                queue_ship(*p, *guard);
+                continue;
+            }
+        }
+        if (modernize_station({station_loadout(*current), current->id})) continue;
+
+        const auto refit_guard = [&](const Fleet& guard) {
+            for (const auto& stack : fleet_ship_stacks(guard)) {
+                const auto* original = find_ship_design(state, stack.design);
+                if (!original) continue;
+                auto design = *original;
+                design.id = 0;
+                design.name = "Guard: " + hull_spec(design.hull).name + " refit";
+                for (auto& component : design.components) component = upgraded_beam(component, beams);
+                if (design.components == original->components) continue;
+                for (auto& placement : design.placements) placement.component = upgraded_beam(placement.component, beams);
+                normalize_ship_design_placement(design);
+                const auto refit = ship_refit_quote(*original, design);
+                if (!refit || !ship_design_available_to_player(state, view.player, design)) continue;
+                const auto cost = refit->netMinerals;
+                if (!can_fund(refit->work, {std::max(0.0, cost.ironium), std::max(0.0, cost.boranium),
+                        std::max(0.0, cost.germanium)}, current->hull)) continue;
+                auto [id, name] = design_target(design);
+                plan.orders.orders.push_back(RefitShipOrder{p->id, guard.id, original->id, id, std::move(name)});
+                explain(reason, "Refit paid native guard " + std::to_string(guard.id) + " at colony " + std::to_string(p->id));
+                return true;
+            }
+            return false;
+        };
+        for (const auto* guard : refitCandidates) {
+            // Beam-only changes leave cargo and fuel capacity intact. Require this year's
+            // stationary manifest at the yard before commissioning a refit for it.
+            if (guard->telemetry.observedTurn != state.turn || guard->orbitalBase.planet
+                || !same_position(guard->position, star->position) || !same_position(guard->telemetry.position, star->position)
+                || departing.contains(guard->id) || refitting.contains(guard->id)) continue;
+            if (refit_guard(*guard)) break;
         }
     }
 }
