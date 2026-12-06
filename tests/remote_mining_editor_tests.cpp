@@ -15,6 +15,7 @@
 #include <QSettings>
 #include <QStatusBar>
 #include <QTemporaryDir>
+#include <QTextBrowser>
 #include <QTreeWidget>
 #include <algorithm>
 #include <cassert>
@@ -91,6 +92,8 @@ void mining_report_points_to_its_world()
     auto* list = window.findChild<QListWidget*>("turnMessagesList");
     auto* button = window.findChild<QPushButton*>("showTurnMessageOnMap");
     assert(list && list->count() == 1 && button); list->setCurrentRow(0); button->click(); settle();
+    const auto body = window.findChild<QTextBrowser*>("turnMessageBody")->toPlainText();
+    assert(body.contains("Remote mining at") && body.contains("world's mineral stockpile"));
     const auto center = MainWindowTestAccess::mapCenter(window);
     assert(std::hypot(center.x()-20, center.y()-25) < 1);
     assert(MainWindowTestAccess::report(window).fleet == 1);
