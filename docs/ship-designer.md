@@ -96,10 +96,9 @@ separate reference counterparts for new campaigns:
 - Antimatter Generator (Energy 1; +200 fuel capacity and +50 fuel/turn)
 
 Engines occupy dedicated engine cells. Selecting or dropping an engine model
-fills the complete required bank; removing one engine cell removes the bank.
-Mixed or incomplete engine banks are never saved. Reference hulls have typed
-equipment banks, each holding only one model. Fitting from the catalog fills
-that bank; Delete reduces its quantity one cell at a time. Scanners use Scanner
+fills the complete required bank. Removing one engine cell removes the whole
+engine set. Every other cell is fitted and cleared independently, including
+cells in the same bank. Scanners use Scanner
 slots, Relay Array and Antimatter Generator use Electrical, and tanks/cargo/colony/repair
 equipment use Mechanical. General banks accept these classes; shield/armor,
 weapon, bomb and mine-layer banks enforce their own restrictions. Legacy hulls
@@ -130,10 +129,10 @@ category matches the target cell. It also returns a useful validation message
 for the UI rather than only a boolean rejection.
 
 Designs and pending design orders created before save format 19 contain only a
-component list. Loading them uses deterministic first-compatible-cell
-autoplacement, so no component is lost and repeated loads produce the same
-layout. A legacy design that cannot fit reports the conflict instead of being
-silently modified.
+component list. Automatic placement prefers dedicated cells and uses a stable
+order. It can move an earlier tentative fit to another compatible cell when
+categories overlap. Designs with stored placements use those exact cells.
+Loading reports a fitting error if the components cannot fit.
 
 Save format 20 introduced mandatory multi-engine banks. Designs and pending
 design orders from earlier supported formats retain their engine model and are

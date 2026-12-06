@@ -1573,6 +1573,13 @@ void equipment_catalog_round_trip()
         value.pendingOrders.orders.push_back(CreateShipDesignOrder{design.name, hull, design.components, design.placements});
         value.pendingDescriptions.push_back(QString::fromStdString(design.name));
     }
+    const ShipDesign mixed{value.state.nextShipDesignId++, 1, "Mixed frigate", ShipHullType::Frigate,
+        {ShipComponentType::QuickJump5, ShipComponentType::StarsFuelTank, ShipComponentType::Laser, ShipComponentType::StarsCargoPod},
+        {{100, ShipComponentType::QuickJump5}, {204, ShipComponentType::StarsFuelTank},
+         {202, ShipComponentType::Laser}, {203, ShipComponentType::StarsCargoPod}}};
+    value.state.shipDesigns.push_back(mixed);
+    value.pendingOrders.orders.push_back(CreateShipDesignOrder{"Mixed frigate II", mixed.hull, mixed.components, mixed.placements});
+    value.pendingDescriptions.push_back("Save mixed frigate");
     QString error;
     const auto path = dir.filePath("equipment.suns");
     assert(write_save_game_file(path, value, error));
@@ -1590,7 +1597,8 @@ void equipment_catalog_round_trip()
     TurnOrderFileData imported;
     assert(read_turn_order_file(packetPath, imported, error));
     assert(imported.orders.orders.size() == value.pendingOrders.orders.size());
-    assert(std::get<CreateShipDesignOrder>(imported.orders.orders.back()).components.back() == ShipComponentType::Superlatanium);
+    const auto& mixedOrder = std::get<CreateShipDesignOrder>(imported.orders.orders.back());
+    assert(mixedOrder.components == mixed.components && mixedOrder.placements == mixed.placements);
     auto host = value;
     host.mode = SessionMode::Host;
     host.playerTokens = {{1, 10}};
@@ -1599,7 +1607,10 @@ void equipment_catalog_round_trip()
     SaveGameData exported;
     assert(read_save_game_file(exportPath, exported, error));
     assert(exported.mode == SessionMode::PlayerTurn && exported.state.shipDesigns.size() == value.state.shipDesigns.size());
-    assert(exported.state.shipDesigns.back().components.back() == ShipComponentType::Superlatanium);
+    assert(exported.state.shipDesigns.back().placements == mixed.placements);
+    const auto next = TurnProcessor{}.process(host.state, {{1, {mixedOrder}}});
+    const auto* built = find_ship_design(next, host.state.nextShipDesignId);
+    assert(built && built->name == mixedOrder.name && built->placements == mixed.placements);
     // v59 has the same record shape but rejects v60 equipment IDs.
     QFile file(path);
     assert(file.open(QIODevice::ReadWrite));
