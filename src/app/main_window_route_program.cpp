@@ -276,75 +276,53 @@ bool MainWindow::selectedFleetRepeatOrdersForRouteProgram() const
     return route && !routeIsClearIntent(*fleet, *route) && route->repeatOrders;
 }
 
-QString MainWindow::selectedFleetRouteProgramSummary() const
+QString MainWindow::selectedFleetRouteWorkStatus() const
 {
-    const auto* authoritativeFleet = selectedFleet();
-    const auto visibleFleetStorage = authoritativeFleet
-        ? std::optional<Fleet>{fleet_player_view(state_, *authoritativeFleet)}
-        : std::nullopt;
-    const auto* fleet = visibleFleetStorage ? &*visibleFleetStorage : nullptr;
-    if (!fleet) return "<b>Route program:</b> select a fleet on the map.";
+    const auto* fleet = selectedFleet();
+    if (!fleet) return {};
 
-    const auto route = effectiveRoute(state_, pendingOrders_, *fleet);
-    if (!route || routeIsClearIntent(*fleet, *route)) {
-        const auto task = QString::fromStdString(fleet_task_name(fleet->task));
-        auto summary = QString("<b>%1 route:</b> none<br><b>Current task:</b> %2")
-                           .arg(QString::fromStdString(fleet->name))
-                           .arg(task);
-        std::optional<FleetTask> queuedTask;
-        for (auto it = pendingOrders_.orders.rbegin(); it != pendingOrders_.orders.rend(); ++it) {
-            if (const auto* move = std::get_if<MoveFleetOrder>(&*it); move && move->fleet == fleet->id) break;
-            if (const auto* mining = std::get_if<SetRemoteMiningOrder>(&*it); mining && mining->fleet == fleet->id) {
-                queuedTask = mining->enabled ? FleetTask::RemoteMining : FleetTask::None;
-                break;
-            }
-            if (const auto* taskOrder = std::get_if<SetFleetTaskOrder>(&*it); taskOrder && taskOrder->fleet == fleet->id) {
-                queuedTask = taskOrder->task;
-                break;
-            }
-        }
-        if (route) {
-            summary += queuedTask
-                ? "<br><i>Pending: cancel the old route and commands before applying queued work.</i>"
-                : "<br><i>Pending: clear route and set No Task when the command arrives.</i>";
-        }
-        bool miningWork = fleet->task == FleetTask::RemoteMining;
-        if (queuedTask) {
-            summary += QString("<br><i>Queued work: %1. Transmitted on End Turn; starts after command delivery.</i>")
-                .arg(QString::fromStdString(fleet_task_name(*queuedTask)));
-            miningWork |= *queuedTask == FleetTask::RemoteMining;
-        } else if (!route) {
-            for (auto it = authoritativeFleet->pendingCommands.rbegin(); it != authoritativeFleet->pendingCommands.rend(); ++it) {
-                if (!it->task) continue;
-                summary += QString("<br><i>Work command in flight: %1. Starts after command delivery.</i>")
-                    .arg(QString::fromStdString(fleet_task_name(*it->task)));
-                miningWork |= *it->task == FleetTask::RemoteMining;
-                break;
-            }
-        }
-        if (miningWork) {
-            summary += "<br>Remote Mining adds minerals to the planet's surface stockpile, not the miner's hold.";
-        }
-        const auto age = authoritativeFleet ? fleet_telemetry_age(state_, *authoritativeFleet) : 0;
-        if (!route && age > 0) {
-            summary += QString("<br><i>No confirmed waypoint in telemetry (%1 year(s) old). "
-                "A late command or unreported onboard Colonize action may still exist; "
-                "an empty list is not confirmation that the order was cancelled.</i>").arg(age);
-        }
-        return summary;
+    QStringList status;
+    const auto& received = receivedPlayerState();
+    // Planned orders can already change the projected fleet's task.
+    if (const auto* reported = findFleet(received, fleet->id); reported && reported->task != FleetTask::None) {
+        const auto name = QString::fromStdString(fleet_task_name(reported->task));
+        const auto year = reported->telemetry.observedTurn;
+        status << (year < received.turn
+            ? QString("Last reported order (year %1) · %2").arg(qulonglong(year)).arg(name)
+            : QString("Active order · %1").arg(name));
     }
 
-    QStringList lines;
-    lines << QString("<b>%1 — %2 route point%3%4</b>")
-                 .arg(QString::fromStdString(fleet->name))
-                 .arg(static_cast<qulonglong>(1 + route->queuedWaypoints.size()))
-                 .arg(route->queuedWaypoints.empty() ? "" : "s")
-                 .arg(route->repeatOrders ? " — Repeat Orders" : "");
-
-    if (pendingMove(pendingOrders_, fleet->id)) {
-        lines << "<i>Pending program is transmitted on End Turn; a remote fleet keeps its known onboard program until the command arrives.</i>";
+    std::optional<FleetTask> queuedTask;
+    for (auto it = pendingOrders_.orders.rbegin(); it != pendingOrders_.orders.rend(); ++it) {
+        if (const auto* move = std::get_if<MoveFleetOrder>(&*it); move && move->fleet == fleet->id) {
+            if (routeIsClearIntent(*fleet, *move)) queuedTask = FleetTask::None;
+            break;
+        }
+        if (const auto* mining = std::get_if<SetRemoteMiningOrder>(&*it); mining && mining->fleet == fleet->id) {
+            queuedTask = mining->enabled ? FleetTask::RemoteMining : FleetTask::None;
+            break;
+        }
+        if (const auto* task = std::get_if<SetFleetTaskOrder>(&*it); task && task->fleet == fleet->id) {
+            queuedTask = task->task;
+            break;
+        }
     }
-    return lines.join("<br>");
+    if (queuedTask) {
+        status << (*queuedTask == FleetTask::None ? "Stop queued for End Turn"
+            : QString("Queued work · %1").arg(QString::fromStdString(fleet_task_name(*queuedTask))));
+    } else if (const auto* actual = findFleet(state_, fleet->id); actual && actual->owner == fleet->owner) {
+        // Only the owner's packets are read here. Work confirmation comes from reports above.
+        const auto& commands = actual->pendingCommands;
+        const auto sent = std::find_if(commands.rbegin(), commands.rend(), [](const PendingFleetCommand& command) {
+            return command.task || command.program.clearRoute;
+        });
+        if (sent != commands.rend()) {
+            const auto task = sent->task.value_or(FleetTask::None);
+            status << (task == FleetTask::None ? "Stop command in flight"
+                : QString("Work command in flight · %1").arg(QString::fromStdString(fleet_task_name(task))));
+        }
+    }
+    return status.join('\n');
 }
 
 QString MainWindow::selectedFleetRouteProgramEstimate() const

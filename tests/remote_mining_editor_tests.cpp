@@ -8,6 +8,7 @@
 #include <QComboBox>
 #include <QGraphicsScene>
 #include <QGraphicsView>
+#include <QLabel>
 #include <QListWidget>
 #include <QGraphicsTextItem>
 #include <QGraphicsLineItem>
@@ -45,6 +46,11 @@ struct MainWindowTestAccess {
 namespace {
 using namespace suns;
 void settle() { QApplication::processEvents(); QApplication::processEvents(); }
+QString workStatus(const MainWindow& window) {
+    const auto* label = window.findChild<QLabel*>("routeWorkStatus");
+    assert(label && label->isHidden() == label->text().isEmpty());
+    return label->text();
+}
 GameState fixture(double distance = 10, bool inOrbit = true) {
     auto s = make_demo_game();
     s.players.front().technology.levels[static_cast<std::size_t>(ResearchField::Construction)] = 2;
@@ -185,8 +191,7 @@ void stopThenMineCancelsSentNavigation(MainWindow& w) {
     auto started = processor.process(boundary, {orders});
     assert(miner(started).task == FleetTask::RemoteMining && !miner(started).destination);
     assert(miner(started).pendingCommands.empty());
-    assert(w.selectedFleetRouteProgramSummary().contains("Queued work"));
-    assert(!w.selectedFleetRouteProgramSummary().contains("set No Task when"));
+    assert(workStatus(w) == "Queued work · Remote mining");
     for (; started.turn <= oldDelivery + 2; started = processor.process(started, {})) {
         assert(same_position(miner(started).position, s.stars[1].position));
         assert(miner(started).task == FleetTask::RemoteMining && !miner(started).destination);
@@ -245,8 +250,7 @@ int main(int argc, char** argv) {
     assert(orders.orders.size() == 1 && std::holds_alternative<SetRemoteMiningOrder>(orders.orders[0]));
     assert(std::get<SetRemoteMiningOrder>(orders.orders[0]).enabled);
     assert(tree->topLevelItemCount() == 0 && w.selectedFleetRouteProgramPolyline().size() < 2);
-    assert(w.selectedFleetRouteProgramSummary().contains("Queued work"));
-    assert(w.selectedFleetRouteProgramSummary().contains("surface stockpile"));
+    assert(workStatus(w) == "Queued work · Remote mining");
     auto next = processor.process(s, {orders});
     assert(miner(next).task == FleetTask::RemoteMining && !miner(next).destination);
     assert(next.planets[1].minerals.ironium == 4 && next.planets[1].minerals.boranium == 2);
@@ -266,7 +270,7 @@ int main(int argc, char** argv) {
     orders = MainWindowTestAccess::orders(w);
     assert(orders.orders.size() == 2 && std::get<MoveFleetOrder>(orders.orders[0]).clearRoute);
     assert(std::holds_alternative<SetRemoteMiningOrder>(orders.orders[1]));
-    assert(w.selectedFleetRouteProgramSummary().contains("Queued work"));
+    assert(workStatus(w) == "Queued work · Remote mining");
     assert(processor.process(s, {orders}).planets[1].minerals.ironium == 4);
 
     // Existing save/order serialization carries the UI's actual native order.
@@ -279,7 +283,10 @@ int main(int argc, char** argv) {
     assert(processor.process(s, {restored.orders}).planets[1].minerals.ironium == 4);
 
     // The dropdown alone is a draft; Add waypoint stores its arrival action.
-    s = fixture(10, false); MainWindowTestAccess::install(w, s); settle(); chooseMining(w);
+    s = fixture(10, false);
+    s.fleets.front().electronics = {};
+    s.fleets.front().telemetry.electronics = {};
+    MainWindowTestAccess::install(w, s); settle(); chooseMining(w);
     auto* add = w.findChild<QPushButton*>("routeAddButton"); assert(add);
     auto* destinations = w.findChild<QComboBox*>("routeDestinationCombo"); assert(destinations);
     const auto destinationIndex = destinations->findData(2u, Qt::UserRole + 1);
@@ -288,13 +295,12 @@ int main(int argc, char** argv) {
     add->click(); settle(); orders = MainWindowTestAccess::orders(w);
     assert(orders.orders.size() == 1);
     assert(std::get<MoveFleetOrder>(orders.orders[0]).arrivalAction.kind == FleetArrivalActionKind::RemoteMining);
+    assert(tree->topLevelItemCount() == 1 && workStatus(w).isEmpty());
     next = processor.process(s, {orders});
     for (int turn = 0; turn < 20 && miner(next).task != FleetTask::RemoteMining; ++turn)
         next = processor.process(next, {});
     assert(miner(next).task == FleetTask::RemoteMining && same_position(miner(next).position, s.stars[1].position));
     assert(next.planets[1].minerals.ironium == 0); // Travel does not grant a mining year.
-    assert(processor.process(next, {}).planets[1].minerals.ironium == 4);
-
     // Route geometry remains visible and mouse-transparent, without map numbers.
     int routeSegments = 0;
     for (auto* item : w.routeProgramScene()->items()) {
@@ -304,6 +310,22 @@ int main(int argc, char** argv) {
         assert(item->acceptedMouseButtons() == Qt::NoButton);
     }
     assert(routeSegments == 1);
+
+    // The action remains visible after its waypoint is consumed, and through
+    // subsequent mining years. Draft travel and Stop leave that report intact.
+    MainWindowTestAccess::install(w, next, 1); settle();
+    assert(tree->topLevelItemCount() == 0 && workStatus(w) == "Active order · Remote mining");
+    next = processor.process(next, {});
+    MainWindowTestAccess::install(w, next, 1); settle();
+    assert(next.planets[1].minerals.ironium == 4 && workStatus(w) == "Active order · Remote mining");
+    assert(w.appendSelectedStarWaypoint(5, {})); settle();
+    assert(tree->topLevelItemCount() == 1 && workStatus(w) == "Active order · Remote mining");
+    assert(w.clearSelectedFleetRouteProgram()); settle();
+    assert(tree->topLevelItemCount() == 0);
+    assert(workStatus(w) == "Active order · Remote mining\nStop queued for End Turn");
+    next = processor.process(next, {MainWindowTestAccess::orders(w)});
+    MainWindowTestAccess::install(w, next); settle();
+    assert(miner(next).task == FleetTask::None && workStatus(w).isEmpty());
 
     // Editing an existing leg also preserves mining through command delay.
     s = fixture(410, false); s.fleets[0].position = {400, 0}; s.fleets[0].telemetry.position = {400, 0};
@@ -326,7 +348,7 @@ int main(int argc, char** argv) {
     assert(miner(next).task == FleetTask::None && !miner(next).pendingCommands.empty());
     assert(next.planets[1].minerals.ironium == 0);
     MainWindowTestAccess::install(w, next); settle();
-    assert(w.selectedFleetRouteProgramSummary().contains("command in flight"));
+    assert(workStatus(w) == "Work command in flight · Remote mining");
     for (int turn = 0; turn < 30 && miner(next).task != FleetTask::RemoteMining; ++turn) {
         assert(next.planets[1].minerals.ironium == 0);
         next = processor.process(next, {});
@@ -335,6 +357,21 @@ int main(int argc, char** argv) {
     // elapsed year. The next mining phase produces normally.
     assert(miner(next).task == FleetTask::RemoteMining && next.planets[1].minerals.ironium == 0);
     assert(processor.process(next, {}).planets[1].minerals.ironium == 4);
+    MainWindowTestAccess::install(w, next); settle();
+    assert(miner(next).telemetry.task == FleetTask::None && workStatus(w).isEmpty());
+    // Passive mining continues, and its status reaches the player after the
+    // radio resumes and the resulting telemetry packet makes the trip back.
+    next = processor.process(next, {{1, {SetFleetElectronicsOrder{1, {}}}}});
+    for (int turn = 0; turn < 30 && miner(next).telemetry.task != FleetTask::RemoteMining; ++turn)
+        next = processor.process(next, {});
+    const auto reportedYear = miner(next).telemetry.observedTurn;
+    assert(miner(next).telemetry.task == FleetTask::RemoteMining && reportedYear < next.turn);
+    MainWindowTestAccess::install(w, next); settle();
+    assert(workStatus(w) == QString("Last reported order (year %1) · Remote mining").arg(qulonglong(reportedYear)));
+    assert(w.clearSelectedFleetRouteProgram()); settle();
+    next = processor.process(next, {MainWindowTestAccess::orders(w)});
+    MainWindowTestAccess::install(w, next); settle();
+    assert(workStatus(w).startsWith("Last reported order") && workStatus(w).endsWith("Stop command in flight"));
 
     // Reject unsupported hulls, owned/unknown worlds, deep space and a moving
     // fleet even after a Stop has been queued, without staging invalid orders.

@@ -79,7 +79,7 @@ public:
     [[nodiscard]] std::uint8_t selectedFleetSuggestedWarpForRouteProgram() const;
     [[nodiscard]] double selectedFleetOverdriveDamageForRouteProgram(std::uint8_t warp) const;
     [[nodiscard]] bool selectedFleetRepeatOrdersForRouteProgram() const;
-    [[nodiscard]] QString selectedFleetRouteProgramSummary() const;
+    [[nodiscard]] QString selectedFleetRouteWorkStatus() const;
     [[nodiscard]] QString selectedFleetRouteProgramEstimate() const;
     [[nodiscard]] std::vector<RouteProgramDisplayRow> selectedFleetRouteProgramRows() const;
     [[nodiscard]] std::vector<Position> selectedFleetRouteProgramPolyline() const;
