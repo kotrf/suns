@@ -250,6 +250,13 @@ static void xenocrystal_row_uses_received_deposit(suns::MainWindow& window, QTre
     assert(table->topLevelItem(3)->text(1) == "—" && table->topLevelItem(3)->text(2) == "—");
     assert(table->topLevelItem(3)->toolTip(0).contains("8 of 30 kt remain underground"));
 
+    ++state.turn;
+    foreign.xenocrystal.remaining = 0;
+    set_survey_level(state, 1, foreign.star, SurveyLevel::DeepSurvey, state.turn);
+    MainWindowTestAccess::showWorld(window, state, foreign.star);
+    assert(table->topLevelItem(3)->text(1) == "—" && table->topLevelItem(3)->text(2) == "—");
+    assert(table->topLevelItem(3)->toolTip(0).contains("0 of 30 kt remain underground"));
+
     MainWindowTestAccess::deselect(window);
     assert(table->topLevelItemCount() == 3);
 }

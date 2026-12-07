@@ -428,7 +428,7 @@ void MainWindow::refreshColonyWorkspace()
         const bool stockKnown = owner && (*owner == player || *owner == 0);
         crystalRow->setText(1, stockKnown ? QString::number(projected.xenocrystal.surface) : "—");
         QString rate = "—";
-        if (!crystals->site.remaining) rate = "0";
+        if (stockKnown && !crystals->site.remaining) rate = "0";
         else if (owner == player && crystals->colony && crystals->colony->owner == player)
             rate = QString::number(known_colony_xenocrystal_rate(planned, player, projected));
         crystalRow->setText(2, rate);
