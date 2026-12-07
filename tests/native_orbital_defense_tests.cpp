@@ -497,8 +497,8 @@ void paid_guard_weapon_upgrade_preserves_slots_and_other_ships()
         placement.component = ShipComponentType::ColloidalPhaser;
     assert(upgraded.placements == placements);
     const auto stock = colony.minerals;
-    const auto bill = native_orbital_support_quote(state, colony).mineralUnitsPaid;
-    colony.minerals = {price->netMinerals.ironium + bill, price->netMinerals.boranium + bill, price->netMinerals.germanium + bill};
+    const auto bill = double(native_orbital_support_quote(state, colony).mineralUnitsPaid);
+    colony.minerals = {bill, bill, bill};
     set_survey_level(state, 1, star, SurveyLevel::DeepSurvey, state.turn);
     const auto unaffordable = plan();
     assert(!refit_order(unaffordable));
@@ -535,6 +535,56 @@ void paid_guard_weapon_upgrade_preserves_slots_and_other_ships()
     const auto followUp = plan();
     const auto* reuse = refit_order(followUp);
     assert(reuse && reuse->target == upgraded.id && reuse->pendingTargetName.empty());
+}
+
+void guard_refit_uses_an_affordable_beam()
+{
+    auto state = native_guard_fixture();
+    auto& colony = test::native_defense_home(state);
+    const auto colonyId = colony.id;
+    auto& player = state.players.front();
+    auto& weapons = player.technology.levels[std::size_t(ResearchField::Weapons)];
+    weapons = 10;
+    player.enemyContacts = {nearby_contact(state)};
+    auto fit = station_loadout(*native_orbital_station(state, colony));
+    std::replace(fit.components.begin(), fit.components.end(), ShipComponentType::Laser, ShipComponentType::ColloidalPhaser);
+    assert(complete_station_construction(state, colony, {fit, colony.nativeOrbit.station}));
+    colony.nativeOrbit.population = 1'000;
+    colony.minerals.boranium = 13;
+    set_survey_level(state, 1, colony.star, SurveyLevel::DeepSurvey, state.turn);
+
+    ShipDesign original{state.nextShipDesignId++, 1, "Frigate guard", ShipHullType::Frigate,
+        {ShipComponentType::QuickJump5, ShipComponentType::Laser}};
+    normalize_ship_design_placement(original);
+    state.shipDesigns.push_back(original);
+    const auto guardId = add_guard(state, original.id, find_star(state, colony.star)->position);
+
+    for (const auto level : {6, 10}) {
+        weapons = level;
+        const auto plan = plan_computer_turn(make_player_view(state, 1));
+        const auto job = std::find_if(plan.orders.orders.begin(), plan.orders.orders.end(), [&](const auto& order) {
+            const auto* refit = std::get_if<RefitShipOrder>(&order);
+            return refit && refit->colony == colonyId && refit->fleet == guardId && refit->source == original.id;
+        });
+        assert(job != plan.orders.orders.end());
+        auto next = TurnProcessor{}.process(state, {plan.orders});
+        bool finished = false;
+        for (unsigned year = 0; year < 20; ++year) {
+            assert(find_planet(next, colonyId)->nativeOrbit.service == HabitatService::Normal);
+            const auto guard = std::find_if(next.fleets.begin(), next.fleets.end(),
+                [&](const auto& fleet) { return fleet.id == guardId; });
+            assert(guard != next.fleets.end());
+            if (fleet_ship_count(*guard, original.id) == 0) {
+                const auto* upgraded = fleet_design(next, *guard);
+                assert(upgraded && upgraded->components.back() != ShipComponentType::ColloidalPhaser);
+                if (level == 6) assert(upgraded->components.back() == ShipComponentType::YakimoraLightPhaser);
+                finished = true;
+                break;
+            }
+            next = TurnProcessor{}.process(next, {});
+        }
+        assert(finished);
+    }
 }
 
 void guard_requires_delivered_threat_and_survival_budget()
@@ -689,7 +739,7 @@ void reserve_guards_cover_neighboring_orbits()
 {
     auto state = native_guard_fixture();
     state.players.front().enemyContacts = {nearby_contact(state)};
-    const auto& home = test::native_defense_home(state);
+    auto& home = test::native_defense_home(state);
     const auto homePosition = find_star(state, home.star)->position;
     auto& neighbor = *std::find_if(state.planets.begin(), state.planets.end(), [](const auto& colony) { return !colony.owner; });
     auto& star = *std::find_if(state.stars.begin(), state.stars.end(), [&](const auto& candidate) { return candidate.id == neighbor.star; });
@@ -775,6 +825,22 @@ void reserve_guards_cover_neighboring_orbits()
         const auto* route = std::get_if<MoveFleetOrder>(&order);
         return route && route->fleet == firstGuard;
     }));
+
+    computer.fleetGoals.clear();
+    neighbor.minerals.boranium = 0;
+    set_survey_level(state, 1, neighbor.star, SurveyLevel::DeepSurvey, state.turn);
+    auto& refit = *home.productionQueue.front().refit;
+    for (const auto refitting : {firstGuard, firstGuard + 1}) {
+        refit.fleet = refitting;
+        set_survey_level(state, 1, home.star, SurveyLevel::DeepSurvey, state.turn);
+        const auto result = resolve_controlled_campaign_turn(state, {});
+        for (const auto fleetId : {firstGuard, firstGuard + 1}) {
+            const auto ship = std::find_if(result.state.fleets.begin(), result.state.fleets.end(),
+                [&](const auto& fleet) { return fleet.id == fleetId; });
+            assert(ship != result.state.fleets.end());
+            assert(same_position(ship->position, fleetId == refitting ? homePosition : neighborPosition));
+        }
+    }
 }
 }
 int main()
@@ -793,6 +859,7 @@ int main()
     guard_requires_delivered_threat_and_survival_budget();
     paid_station_weapon_upgrade_preserves_existing_station();
     paid_guard_weapon_upgrade_preserves_slots_and_other_ships();
+    guard_refit_uses_an_affordable_beam();
     reserve_guards_cover_neighboring_orbits();
     paid_guard_build_dispatch_and_battle(6);
     paid_guard_build_dispatch_and_battle(7);
