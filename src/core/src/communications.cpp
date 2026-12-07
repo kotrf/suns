@@ -842,6 +842,17 @@ std::vector<Fleet> missing_fleet_contacts(const GameState& state, PlayerId playe
     return contacts;
 }
 
+std::vector<PendingFleetCommand> fleet_pending_route_and_task_commands(const Fleet& fleet, std::uint64_t afterTurn)
+{
+    std::vector<PendingFleetCommand> commands;
+    for (const auto& command : fleet.pendingCommands) {
+        if (command.deliveryTurn <= afterTurn || command.electronics || command.mobileBase || command.probe
+            || command.visitor || command.orbitalBase || command.mobileGate) continue;
+        commands.push_back(command);
+    }
+    return commands;
+}
+
 Fleet fleet_player_view(const GameState& state, const Fleet& fleet)
 {
     for (const auto& transit : state.wormholeTransits) {

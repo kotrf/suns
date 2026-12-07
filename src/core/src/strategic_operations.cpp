@@ -643,6 +643,7 @@ bool apply_minefield_crossing(GameState& state, Fleet& fleet, Position start, Po
     if (fleet.damagePercent >= 100 && delivery > state.turn + 1) {
         auto contact = fleet_player_view(state, fleet);
         contact.telemetryInTransit = fleet.telemetryInTransit;
+        contact.pendingCommands = fleet_pending_route_and_task_commands(fleet, state.turn);
         state.pendingFleetLossContacts.push_back({std::move(contact), delivery});
     }
     queue_player_report(state, fleet.owner, PlayerReportKind::MineStrike, source, state.turn+1,

@@ -2,6 +2,7 @@
 #include "route_program_dock.hpp"
 #include "save_game.hpp"
 #include "suns/communications.hpp"
+#include "suns/strategic_operations.hpp"
 #include "native_orbital_fixture.hpp"
 
 #include <QApplication>

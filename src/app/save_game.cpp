@@ -3943,21 +3943,19 @@ SaveGameData make_player_turn(const SaveGameData& host, PlayerId player)
     for (const auto& event : host.strategicMessages)
         if (event.recipient == player) packet.strategicMessages.push_back(event);
     std::unordered_map<FleetId, const Fleet*> sentOrders;
-    for (const auto& fleet : host.state.fleets)
-        if (fleet.owner == player && !fleet.pendingCommands.empty()) sentOrders.emplace(fleet.id, &fleet);
+    const auto indexSender = [&](const Fleet& fleet) {
+        if (fleet.owner == player) sentOrders.emplace(fleet.id, &fleet);
+    };
+    for (const auto& fleet : host.state.fleets) indexSender(fleet);
+    for (const auto& loss : host.state.pendingFleetLossContacts) indexSender(loss.lastContact);
+    for (const auto& transit : host.state.wormholeTransits) indexSender(transit.lastContact);
     for (auto& fleet : packet.state.fleets) if (fleet.owner == player) {
         if (!packet.selectedFleet) packet.selectedFleet = fleet.id;
         const auto sender = sentOrders.find(fleet.id);
         if (sender == sentOrders.end()) continue;
-        for (const auto& command : sender->second->pendingCommands) {
-            if (command.electronics || command.mobileBase || command.probe || command.visitor
-                || command.orbitalBase || command.mobileGate) continue;
-            // Keep the owner's sent route and work intent for planning. The
-            // projected fleet still gets its onboard program from telemetry.
-            auto intent = command;
-            intent.deliveryTurn = 0; // Physical propagation and interference are not reported by this snapshot.
-            fleet.pendingCommands.push_back(std::move(intent));
-        }
+        // Export the sender's intent, with onboard orders still based on telemetry.
+        fleet.pendingCommands = fleet_pending_route_and_task_commands(*sender->second, host.state.turn);
+        for (auto& intent : fleet.pendingCommands) intent.deliveryTurn = 0;
     }
     return packet;
 }

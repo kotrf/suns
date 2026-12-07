@@ -159,16 +159,31 @@ const MoveFleetOrder* pendingMove(const PlayerOrders& pending, FleetId fleet)
     return nullptr;
 }
 
+const Fleet* fleetOrderSource(const GameState& state, const Fleet& fleet)
+{
+    const auto matches = [&](const Fleet& candidate) {
+        return candidate.id == fleet.id && candidate.owner == fleet.owner;
+    };
+    const auto actual = std::find_if(state.fleets.begin(), state.fleets.end(), matches);
+    if (actual != state.fleets.end()) return &*actual;
+    for (const auto& loss : state.pendingFleetLossContacts)
+        if (loss.deliveryTurn > state.turn && matches(loss.lastContact)) return &loss.lastContact;
+    for (const auto& transit : state.wormholeTransits)
+        if (transit.status != WormholeTransitStatus::PresumedLost
+            && transit.status != WormholeTransitStatus::EmergenceConfirmed && matches(transit.lastContact))
+            return &transit.lastContact;
+    return nullptr;
+}
+
 std::optional<MoveFleetOrder> effectiveRoute(const GameState& state, const PlayerOrders& pending, const Fleet& fleet)
 {
     if (const auto route = pending_transport_route(state,pending,fleet.id)) return route;
     if (const auto* move = pendingMove(pending, fleet.id)) return *move;
     // The owner's latest sent navigation intent outranks older telemetry,
     // whether that snapshot shows an idle fleet or a still-active old route.
-    const auto actual = std::find_if(state.fleets.begin(), state.fleets.end(),
-        [&](const Fleet& candidate) { return candidate.id == fleet.id && candidate.owner == fleet.owner; });
-    if (actual != state.fleets.end()) {
+    if (const auto* actual = fleetOrderSource(state, fleet)) {
         for (auto it = actual->pendingCommands.rbegin(); it != actual->pendingCommands.rend(); ++it) {
+            if (it->deliveryTurn && it->deliveryTurn <= state.turn) continue;
             if (it->task || it->electronics || it->mobileBase || it->probe || it->visitor || it->orbitalBase || it->mobileGate) continue;
             const auto& command = it->program;
             return MoveFleetOrder{fleet.id, command.destination, command.warp,
@@ -310,11 +325,12 @@ QString MainWindow::selectedFleetRouteWorkStatus() const
     if (queuedTask) {
         status << (*queuedTask == FleetTask::None ? "Stop queued for End Turn"
             : QString("Queued work · %1").arg(QString::fromStdString(fleet_task_name(*queuedTask))));
-    } else if (const auto* actual = findFleet(state_, fleet->id); actual && actual->owner == fleet->owner) {
+    } else if (const auto* actual = fleetOrderSource(state_, *fleet)) {
         // Only the owner's packets are read here. Work confirmation comes from reports above.
         const auto& commands = actual->pendingCommands;
-        const auto sent = std::find_if(commands.rbegin(), commands.rend(), [](const PendingFleetCommand& command) {
-            return command.task || command.program.clearRoute;
+        const auto sent = std::find_if(commands.rbegin(), commands.rend(), [&](const PendingFleetCommand& command) {
+            return (command.deliveryTurn == 0 || command.deliveryTurn > state_.turn)
+                && (command.task || command.program.clearRoute);
         });
         if (sent != commands.rend()) {
             const auto task = sent->task.value_or(FleetTask::None);

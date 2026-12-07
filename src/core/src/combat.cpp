@@ -487,7 +487,7 @@ void apply_battle(GameState& state, const BattleResult& result)
             destroyed.insert(fleet.id);
             if (deliveries[fleet.owner] > report.observedTurn) {
                 auto contact = fleet_player_view(state, fleet);
-                contact.pendingCommands.clear();
+                contact.pendingCommands = fleet_pending_route_and_task_commands(fleet, state.turn);
                 contact.telemetryInTransit = fleet.telemetryInTransit;
                 state.pendingFleetLossContacts.push_back({std::move(contact), deliveries[fleet.owner]});
             }

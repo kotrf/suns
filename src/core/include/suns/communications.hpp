@@ -91,6 +91,7 @@ void transfer_fleet_report_outbox(GameState&, PlayerId, FleetId source, FleetId 
 [[nodiscard]] FleetTelemetry confirmed_fleet_telemetry(const GameState& state, const Fleet& fleet);
 [[nodiscard]] Position projected_fleet_position(const GameState& state, const Fleet& fleet);
 [[nodiscard]] Fleet fleet_player_view(const GameState& state, const Fleet& fleet);
+[[nodiscard]] std::vector<PendingFleetCommand> fleet_pending_route_and_task_commands(const Fleet& fleet, std::uint64_t afterTurn);
 [[nodiscard]] std::vector<Fleet> missing_fleet_contacts(const GameState&, PlayerId);
 [[nodiscard]] bool fleet_route_tasks_valid(const FleetRouteProgram&);
 

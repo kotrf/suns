@@ -858,7 +858,7 @@ bool establish_colony(GameState& state, Fleet& fleet, Planet& planet,
             const auto due = empire->pendingPlayerReports.back().deliveryTurn;
             if (due > state.turn + 1) {
                 auto contact = fleet;
-                contact.pendingCommands.clear();
+                contact.pendingCommands = fleet_pending_route_and_task_commands(fleet, state.turn);
                 state.pendingFleetLossContacts.push_back({std::move(contact), due});
             }
         }
@@ -1748,7 +1748,7 @@ bool merge_rendezvous_fleet(GameState& state, Fleet& source, Fleet& destination)
         sourceId);
     const auto due=fleet_report_delivery_turn(state,destination.owner,destination.position,state.turn+1,destination.id);
     if(!local && sourceReported && due>state.turn+1) {
-        oldSource.pendingCommands.clear();
+        oldSource.pendingCommands = fleet_pending_route_and_task_commands(source, state.turn);
         state.pendingFleetLossContacts.push_back({std::move(oldSource),due});
     }
     return true;
