@@ -23,6 +23,7 @@
 
 namespace suns {
 struct MainWindowTestAccess {
+    static bool load(MainWindow& w, const QString& path) { return w.loadGameFromPath(path); }
     static void install(MainWindow& w, const GameState& s, StarId star = 2) {
         w.state_ = s; w.pendingOrders_ = {1, {}}; w.pendingDescriptions_.clear();
         w.selection_.fleet = 1; w.selection_.star = star;
@@ -342,6 +343,25 @@ int main(int argc, char** argv) {
 
     // A remote stationary command waits for physical delivery; no forecast or
     // direct mutation starts it early. It still works with passive emissions.
+    MainWindow player;
+    attachRouteProgramDock(player);
+    const auto playerTurnPath = dir.filePath("miner.sunsturn");
+    const auto openPlayerTurn = [&](const GameState& boundary) {
+        SaveGameData host;
+        host.mode = SessionMode::Host;
+        host.campaignId = 1;
+        host.playerTokens = {{1, 1}};
+        host.state = boundary;
+        assert(submit_electronics_command(host.state, 1, 1, {}));
+        const auto packet = make_player_turn(host, 1);
+        const auto& exported = miner(packet.state);
+        assert(exported.task == miner(boundary).telemetry.task && exported.telemetryInTransit.empty());
+        assert(exported.pendingCommands.size() == 1 && exported.pendingCommands.front().deliveryTurn == 0);
+        QString saveError;
+        assert(write_save_game_file(playerTurnPath, packet, saveError));
+        assert(MainWindowTestAccess::load(player, playerTurnPath));
+        settle();
+    };
     s = fixture(1000); const auto delay = communication_delay_turns(s, 1, miner(s).position); assert(delay > 1);
     MainWindowTestAccess::install(w, s); settle(); chooseMining(w); here->click(); settle();
     next = processor.process(s, {MainWindowTestAccess::orders(w)});
@@ -349,6 +369,8 @@ int main(int argc, char** argv) {
     assert(next.planets[1].minerals.ironium == 0);
     MainWindowTestAccess::install(w, next); settle();
     assert(workStatus(w) == "Work command in flight · Remote mining");
+    openPlayerTurn(next);
+    assert(workStatus(player) == workStatus(w));
     for (int turn = 0; turn < 30 && miner(next).task != FleetTask::RemoteMining; ++turn) {
         assert(next.planets[1].minerals.ironium == 0);
         next = processor.process(next, {});
@@ -372,6 +394,14 @@ int main(int argc, char** argv) {
     next = processor.process(next, {MainWindowTestAccess::orders(w)});
     MainWindowTestAccess::install(w, next); settle();
     assert(workStatus(w).startsWith("Last reported order") && workStatus(w).endsWith("Stop command in flight"));
+    openPlayerTurn(next);
+    assert(workStatus(player) == workStatus(w));
+    // Starting again before delivery resends the outstanding Stop ahead of
+    // the new task, including when the order is drafted from a personal file.
+    assert(player.startSelectedFleetWorkHere({FleetArrivalActionKind::RemoteMining}));
+    const auto restart = MainWindowTestAccess::orders(player);
+    assert(restart.orders.size() == 2 && std::get<MoveFleetOrder>(restart.orders.front()).clearRoute);
+    assert(std::get<SetRemoteMiningOrder>(restart.orders.back()).enabled);
 
     // Reject unsupported hulls, owned/unknown worlds, deep space and a moving
     // fleet even after a Stop has been queued, without staging invalid orders.

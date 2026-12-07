@@ -38,6 +38,7 @@
 #include <type_traits>
 #include <stdexcept>
 #include <limits>
+#include <unordered_map>
 
 namespace suns {
 
@@ -3931,20 +3932,32 @@ SaveGameData make_player_turn(const SaveGameData& host, PlayerId player)
     const auto* recipient = find_player(host.state, player);
     if (!recipient || recipient->controller != PlayerController::Human)
         throw std::invalid_argument("Only human empires receive player turn files");
-    const auto view = make_player_view(host.state, player);
     SaveGameData packet;
     packet.mode = SessionMode::PlayerTurn;
     packet.campaignId = host.campaignId;
     packet.turnToken = host.playerTokens.at(player);
     packet.galaxyConfig = host.galaxyConfig;
     packet.galaxyConfig.seed = 0;
-    packet.state = view.state;
+    packet.state = make_player_view(host.state, player).state;
     packet.pendingOrders = {player, {}};
     for (const auto& event : host.strategicMessages)
         if (event.recipient == player) packet.strategicMessages.push_back(event);
-    for (const auto& fleet : packet.state.fleets) if (fleet.owner == player) {
-        packet.selectedFleet = fleet.id;
-        break;
+    std::unordered_map<FleetId, const Fleet*> sentOrders;
+    for (const auto& fleet : host.state.fleets)
+        if (fleet.owner == player && !fleet.pendingCommands.empty()) sentOrders.emplace(fleet.id, &fleet);
+    for (auto& fleet : packet.state.fleets) if (fleet.owner == player) {
+        if (!packet.selectedFleet) packet.selectedFleet = fleet.id;
+        const auto sender = sentOrders.find(fleet.id);
+        if (sender == sentOrders.end()) continue;
+        for (const auto& command : sender->second->pendingCommands) {
+            if (command.electronics || command.mobileBase || command.probe || command.visitor
+                || command.orbitalBase || command.mobileGate) continue;
+            // Keep the owner's sent route and work intent for planning. The
+            // projected fleet still gets its onboard program from telemetry.
+            auto intent = command;
+            intent.deliveryTurn = 0; // Physical propagation and interference are not reported by this snapshot.
+            fleet.pendingCommands.push_back(std::move(intent));
+        }
     }
     return packet;
 }
