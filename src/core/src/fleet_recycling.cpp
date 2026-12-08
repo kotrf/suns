@@ -83,7 +83,7 @@ bool retire_fleet(GameState& state, const Fleet& fleet, std::uint64_t turn, Play
     const auto due = player->pendingPlayerReports.back().deliveryTurn;
     if (due > turn) {
         auto contact = fleet;
-        contact.pendingCommands = fleet_pending_route_and_task_commands(fleet, state.turn);
+        contact.pendingCommands.clear();
         state.pendingFleetLossContacts.push_back({std::move(contact), due});
     }
     return true;

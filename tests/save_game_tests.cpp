@@ -1132,6 +1132,8 @@ void moving_transit_outcomes_have_identical_undelivered_packets()
     FleetRouteProgram stop;
     stop.clearRoute = true;
     moving.pendingCommands.push_back({state.turn, state.turn + 10, stop});
+    moving.pendingCommands.back().programSequence = 1;
+    state.sentFleetPrograms[{1, moving.id}] = {1, stop};
     state.fleets.push_back(other);
     state.nextFleetId = 3;
     auto lost = initial, alive = initial;
@@ -1144,9 +1146,8 @@ void moving_transit_outcomes_have_identical_undelivered_packets()
     const auto lostPacket = make_player_turn(lost, 1), alivePacket = make_player_turn(alive, 1);
     assert(lostPacket.state.fleets[0].id == 1 && alivePacket.state.fleets[0].id == 1);
     assert(lostPacket.state.fleets[0].position.x == 300 && alivePacket.state.fleets[0].position.x == 300);
-    assert(lostPacket.state.fleets[0].pendingCommands.size() == 1
-        && lostPacket.state.fleets[0].pendingCommands.front().program.clearRoute
-        && lostPacket.state.fleets[0].pendingCommands.front().deliveryTurn == 0);
+    const auto* sent = unconfirmed_fleet_program(lostPacket.state, lostPacket.state.fleets[0]);
+    assert(lostPacket.state.fleets[0].pendingCommands.empty() && sent && sent->route.clearRoute);
     assert(lostPacket.state.wormholeTransits.empty() && alivePacket.state.wormholeTransits.empty());
     QTemporaryDir dir;
     QString error;

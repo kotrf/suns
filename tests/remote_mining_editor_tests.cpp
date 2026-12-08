@@ -7,6 +7,7 @@
 
 #include <QApplication>
 #include <QComboBox>
+#include <QFile>
 #include <QGraphicsScene>
 #include <QGraphicsView>
 #include <QLabel>
@@ -347,41 +348,61 @@ int main(int argc, char** argv) {
     MainWindow player;
     attachRouteProgramDock(player);
     const auto playerTurnPath = dir.filePath("miner.sunsturn");
-    const auto openPlayerTurn = [&](const GameState& boundary) {
+    const auto hostPath = dir.filePath("miner-host.suns");
+    const auto openPlayerTurn = [&](const GameState& boundary, bool awaitingReport = true) {
         SaveGameData host;
         host.mode = SessionMode::Host;
         host.campaignId = 1;
+        host.turnToken = 1;
         host.playerTokens = {{1, 1}};
         host.state = boundary;
+        host.pendingOrders = {1, {}};
         assert(submit_electronics_command(host.state, 1, 1, {}));
-        const auto packet = make_player_turn(host, 1);
+        QString saveError;
+        assert(write_save_game_file(hostPath, host, saveError));
+        SaveGameData restored;
+        assert(read_save_game_file(hostPath, restored, saveError));
+        const auto packet = make_player_turn(restored, 1);
         const auto& exported = miner(packet.state);
         assert(exported.task == miner(boundary).telemetry.task && exported.telemetryInTransit.empty());
-        assert(exported.pendingCommands.size() == 1 && exported.pendingCommands.front().deliveryTurn == 0);
-        QString saveError;
+        assert(exported.pendingCommands.empty());
+        assert(bool(unconfirmed_fleet_program(packet.state, exported)) == awaitingReport);
         assert(write_save_game_file(playerTurnPath, packet, saveError));
         assert(MainWindowTestAccess::load(player, playerTurnPath));
         settle();
+        QFile file(playerTurnPath);
+        assert(file.open(QIODevice::ReadOnly));
+        return file.readAll();
     };
     s = fixture(1000); const auto delay = communication_delay_turns(s, 1, miner(s).position); assert(delay > 1);
     MainWindowTestAccess::install(w, s); settle(); chooseMining(w); here->click(); settle();
-    next = processor.process(s, {MainWindowTestAccess::orders(w)});
+    const auto startMining = MainWindowTestAccess::orders(w);
+    auto farther = s;
+    farther.fleets.front().position = {2'000, 0}; // The physical position has not been reported.
+    assert(communication_delay_turns(farther, 1, miner(farther).position) > delay);
+    next = processor.process(s, {startMining});
+    farther = processor.process(farther, {startMining});
     assert(miner(next).task == FleetTask::None && !miner(next).pendingCommands.empty());
     assert(next.planets[1].minerals.ironium == 0);
     MainWindowTestAccess::install(w, next); settle();
-    assert(workStatus(w) == "Work command in flight · Remote mining");
+    assert(workStatus(w) == "Work order sent · Remote mining");
     openPlayerTurn(next);
     assert(workStatus(player) == workStatus(w));
     for (int turn = 0; turn < 30 && miner(next).task != FleetTask::RemoteMining; ++turn) {
         assert(next.planets[1].minerals.ironium == 0);
         next = processor.process(next, {});
+        farther = processor.process(farther, {});
     }
     // Commands arriving at the new planning boundary do not rewrite the
     // elapsed year. The next mining phase produces normally.
     assert(miner(next).task == FleetTask::RemoteMining && next.planets[1].minerals.ironium == 0);
     assert(processor.process(next, {}).planets[1].minerals.ironium == 4);
     MainWindowTestAccess::install(w, next); settle();
-    assert(miner(next).telemetry.task == FleetTask::None && workStatus(w).isEmpty());
+    assert(miner(next).telemetry.task == FleetTask::None && workStatus(w) == "Work order sent · Remote mining");
+    assert(miner(next).pendingCommands.empty() && !miner(farther).pendingCommands.empty());
+    const auto receivedFromNearer = openPlayerTurn(next);
+    const auto receivedFromFarther = openPlayerTurn(farther);
+    assert(workStatus(player) == workStatus(w) && receivedFromNearer == receivedFromFarther);
     // Passive mining continues, and its status reaches the player after the
     // radio resumes and the resulting telemetry packet makes the trip back.
     next = processor.process(next, {{1, {SetFleetElectronicsOrder{1, {}}}}});
@@ -394,7 +415,7 @@ int main(int argc, char** argv) {
     assert(w.clearSelectedFleetRouteProgram()); settle();
     next = processor.process(next, {MainWindowTestAccess::orders(w)});
     MainWindowTestAccess::install(w, next); settle();
-    assert(workStatus(w).startsWith("Last reported order") && workStatus(w).endsWith("Stop command in flight"));
+    assert(workStatus(w).startsWith("Last reported order") && workStatus(w).endsWith("Stop sent · awaiting report"));
     openPlayerTurn(next);
     assert(workStatus(player) == workStatus(w));
     // Starting again before delivery resends the outstanding Stop ahead of
@@ -403,6 +424,16 @@ int main(int argc, char** argv) {
     const auto restart = MainWindowTestAccess::orders(player);
     assert(restart.orders.size() == 2 && std::get<MoveFleetOrder>(restart.orders.front()).clearRoute);
     assert(std::get<SetRemoteMiningOrder>(restart.orders.back()).enabled);
+    for (int turn = 0; turn < 30 && miner(next).task != FleetTask::None; ++turn)
+        next = processor.process(next, {});
+    assert(miner(next).task == FleetTask::None && miner(next).telemetry.task == FleetTask::RemoteMining);
+    openPlayerTurn(next);
+    assert(workStatus(player).endsWith("Stop sent · awaiting report"));
+    for (int turn = 0; turn < 30 && miner(next).telemetry.task != FleetTask::None; ++turn)
+        next = processor.process(next, {});
+    assert(miner(next).telemetry.task == FleetTask::None);
+    openPlayerTurn(next, false);
+    assert(workStatus(player).isEmpty());
 
     // Reject unsupported hulls, owned/unknown worlds, deep space and a moving
     // fleet even after a Stop has been queued, without staging invalid orders.

@@ -186,6 +186,11 @@ const GameState& GameSession::plannedState() const
         auto received = receivedState();
         for (auto& fleet : received.fleets) {
             if (fleet.owner != data_.pendingOrders.player) continue;
+            if (data_.sessionMode == SessionMode::PlayerTurn) {
+                if (const auto* sent = unconfirmed_fleet_program(received, fleet))
+                    fleet.pendingCommands.push_back({.program = sent->route, .task = sent->task});
+                continue;
+            }
             const auto original = std::find_if(data_.state.fleets.begin(), data_.state.fleets.end(),
                 [&](const auto& candidate) { return candidate.id == fleet.id; });
             if (original != data_.state.fleets.end() && original->owner == data_.pendingOrders.player)

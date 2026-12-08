@@ -71,10 +71,10 @@ an acknowledgement, telemetry, an emission contact or a new relay field. The
 owner can therefore have issued a successful command without yet knowing that
 it was received.
 
-Personal turn files and network snapshots carry the player's sent route and
-work orders while they are in flight. Current program takes the onboard order
-from received telemetry. The snapshot carries the sent order without its
-physical delivery schedule.
+Current program shows the latest sent route or work order while the fleet's
+report is pending. The order is confirmed by a receipt in ordinary onboard
+telemetry, which also provides the resulting fleet program. Personal turn
+files and network snapshots carry the same sender records and received reports.
 
 Passive never transmits automatically over long range, including years divisible by three.
 Radio silence transmits only in its programmed windows or after finite/arrival

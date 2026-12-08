@@ -38,14 +38,13 @@
 #include <type_traits>
 #include <stdexcept>
 #include <limits>
-#include <unordered_map>
 
 namespace suns {
 
 namespace {
 
 constexpr quint32 kSaveMagic = 0x53554E53u; // "SUNS"
-constexpr quint32 kSaveFormatVersion = 139;
+constexpr quint32 kSaveFormatVersion = 140;
 constexpr quint32 kProductionExtensionMagic = 0x50524F44u; // PROD
 constexpr quint32 kOldestSupportedSaveFormatVersion = 12;
 constexpr quint32 kTurnOrderMagic = 0x534F5244u; // "SORD"
@@ -2501,6 +2500,7 @@ void readProductionExtension(QDataStream& stream, GameState& value)
 #include "economy_save.inc"
 #include "production_queue_save.inc"
 #include "battle_plans_save.inc"
+#include "sent_fleet_programs_save.inc"
 
 void writeGameState(QDataStream& stream, const GameState& value)
 {
@@ -3482,6 +3482,7 @@ bool write_save_game(QIODevice& device, const SaveGameData& data, QString& error
     writeRemoteGeology(stream, data.state);
     writeMobileGateCommands(stream, data.state, data.mode == SessionMode::PlayerTurn);
     writeEmissionActivities(stream, data.state);
+    writeSentFleetPrograms(stream, data.state);
 
     if (stream.status() != QDataStream::Ok) {
         errorMessage = "Failed while serializing the Suns! save game.";
@@ -3613,6 +3614,8 @@ bool read_save_game(QIODevice& device, SaveGameData& data, QString& errorMessage
     if (version >= 134) readRemoteGeology(stream, loaded.state);
     if (version >= 135) readMobileGateCommands(stream, loaded.state, loaded.mode == SessionMode::PlayerTurn);
     if (version >= 139) readEmissionActivities(stream, loaded.state);
+    if (version >= 140) readSentFleetPrograms(stream, loaded.state, loaded.mode == SessionMode::PlayerTurn);
+    else if (loaded.mode == SessionMode::PlayerTurn) migrateSentFleetPrograms(loaded.state, loaded.pendingOrders.player);
     loaded.galaxyConfig.slowResearch = loaded.state.slowResearch;
     if (version<80 && loaded.mode==SessionMode::PlayerTurn) loaded.state.mediumObserver=loaded.pendingOrders.player;
     if (version>=80 && loaded.mode==SessionMode::PlayerTurn
@@ -3942,20 +3945,9 @@ SaveGameData make_player_turn(const SaveGameData& host, PlayerId player)
     packet.pendingOrders = {player, {}};
     for (const auto& event : host.strategicMessages)
         if (event.recipient == player) packet.strategicMessages.push_back(event);
-    std::unordered_map<FleetId, const Fleet*> sentOrders;
-    const auto indexSender = [&](const Fleet& fleet) {
-        if (fleet.owner == player) sentOrders.emplace(fleet.id, &fleet);
-    };
-    for (const auto& fleet : host.state.fleets) indexSender(fleet);
-    for (const auto& loss : host.state.pendingFleetLossContacts) indexSender(loss.lastContact);
-    for (const auto& transit : host.state.wormholeTransits) indexSender(transit.lastContact);
-    for (auto& fleet : packet.state.fleets) if (fleet.owner == player) {
-        if (!packet.selectedFleet) packet.selectedFleet = fleet.id;
-        const auto sender = sentOrders.find(fleet.id);
-        if (sender == sentOrders.end()) continue;
-        // Export the sender's intent, with onboard orders still based on telemetry.
-        fleet.pendingCommands = fleet_pending_route_and_task_commands(*sender->second, host.state.turn);
-        for (auto& intent : fleet.pendingCommands) intent.deliveryTurn = 0;
+    for (const auto& fleet : packet.state.fleets) if (fleet.owner == player) {
+        packet.selectedFleet = fleet.id;
+        break;
     }
     return packet;
 }

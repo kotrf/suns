@@ -159,37 +159,16 @@ const MoveFleetOrder* pendingMove(const PlayerOrders& pending, FleetId fleet)
     return nullptr;
 }
 
-const Fleet* fleetOrderSource(const GameState& state, const Fleet& fleet)
-{
-    const auto matches = [&](const Fleet& candidate) {
-        return candidate.id == fleet.id && candidate.owner == fleet.owner;
-    };
-    const auto actual = std::find_if(state.fleets.begin(), state.fleets.end(), matches);
-    if (actual != state.fleets.end()) return &*actual;
-    for (const auto& loss : state.pendingFleetLossContacts)
-        if (loss.deliveryTurn > state.turn && matches(loss.lastContact)) return &loss.lastContact;
-    for (const auto& transit : state.wormholeTransits)
-        if (transit.status != WormholeTransitStatus::PresumedLost
-            && transit.status != WormholeTransitStatus::EmergenceConfirmed && matches(transit.lastContact))
-            return &transit.lastContact;
-    return nullptr;
-}
-
 std::optional<MoveFleetOrder> effectiveRoute(const GameState& state, const PlayerOrders& pending, const Fleet& fleet)
 {
     if (const auto route = pending_transport_route(state,pending,fleet.id)) return route;
     if (const auto* move = pendingMove(pending, fleet.id)) return *move;
     // The owner's latest sent navigation intent outranks older telemetry,
     // whether that snapshot shows an idle fleet or a still-active old route.
-    if (const auto* actual = fleetOrderSource(state, fleet)) {
-        for (auto it = actual->pendingCommands.rbegin(); it != actual->pendingCommands.rend(); ++it) {
-            if (it->deliveryTurn && it->deliveryTurn <= state.turn) continue;
-            if (it->task || it->electronics || it->mobileBase || it->probe || it->visitor || it->orbitalBase || it->mobileGate) continue;
-            const auto& command = it->program;
-            return MoveFleetOrder{fleet.id, command.destination, command.warp,
-                command.arrivalAction, command.queuedWaypoints, command.repeatOrders,
-                command.targetFleet, command.clearRoute};
-        }
+    if (const auto* sent = unconfirmed_fleet_program(state, fleet); sent && !sent->task) {
+        const auto& route = sent->route;
+        return MoveFleetOrder{fleet.id, route.destination, route.warp, route.arrivalAction, route.queuedWaypoints,
+            route.repeatOrders, route.targetFleet, route.clearRoute};
     }
     if (!fleet.destination) return std::nullopt;
 
@@ -299,7 +278,8 @@ QString MainWindow::selectedFleetRouteWorkStatus() const
     QStringList status;
     const auto& received = receivedPlayerState();
     // Planned orders can already change the projected fleet's task.
-    if (const auto* reported = findFleet(received, fleet->id); reported && reported->task != FleetTask::None) {
+    const auto* reported = findFleet(received, fleet->id);
+    if (reported && reported->task != FleetTask::None) {
         const auto name = QString::fromStdString(fleet_task_name(reported->task));
         const auto year = reported->telemetry.observedTurn;
         status << (year < received.turn
@@ -325,17 +305,11 @@ QString MainWindow::selectedFleetRouteWorkStatus() const
     if (queuedTask) {
         status << (*queuedTask == FleetTask::None ? "Stop queued for End Turn"
             : QString("Queued work · %1").arg(QString::fromStdString(fleet_task_name(*queuedTask))));
-    } else if (const auto* actual = fleetOrderSource(state_, *fleet)) {
-        // Only the owner's packets are read here. Work confirmation comes from reports above.
-        const auto& commands = actual->pendingCommands;
-        const auto sent = std::find_if(commands.rbegin(), commands.rend(), [&](const PendingFleetCommand& command) {
-            return (command.deliveryTurn == 0 || command.deliveryTurn > state_.turn)
-                && (command.task || command.program.clearRoute);
-        });
-        if (sent != commands.rend()) {
+    } else if (reported) {
+        if (const auto* sent = unconfirmed_fleet_program(received, *reported); sent && (sent->task || sent->route.clearRoute)) {
             const auto task = sent->task.value_or(FleetTask::None);
-            status << (task == FleetTask::None ? "Stop command in flight"
-                : QString("Work command in flight · %1").arg(QString::fromStdString(fleet_task_name(task))));
+            status << (task == FleetTask::None ? "Stop sent · awaiting report"
+                : QString("Work order sent · %1").arg(QString::fromStdString(fleet_task_name(task))));
         }
     }
     return status.join('\n');

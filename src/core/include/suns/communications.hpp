@@ -91,7 +91,7 @@ void transfer_fleet_report_outbox(GameState&, PlayerId, FleetId source, FleetId 
 [[nodiscard]] FleetTelemetry confirmed_fleet_telemetry(const GameState& state, const Fleet& fleet);
 [[nodiscard]] Position projected_fleet_position(const GameState& state, const Fleet& fleet);
 [[nodiscard]] Fleet fleet_player_view(const GameState& state, const Fleet& fleet);
-[[nodiscard]] std::vector<PendingFleetCommand> fleet_pending_route_and_task_commands(const Fleet& fleet, std::uint64_t afterTurn);
+[[nodiscard]] const SentFleetProgram* unconfirmed_fleet_program(const GameState&, const Fleet& reported);
 [[nodiscard]] std::vector<Fleet> missing_fleet_contacts(const GameState&, PlayerId);
 [[nodiscard]] bool fleet_route_tasks_valid(const FleetRouteProgram&);
 
@@ -107,7 +107,8 @@ void transfer_fleet_report_outbox(GameState&, PlayerId, FleetId source, FleetId 
     const std::vector<FleetWaypoint>& queuedWaypoints,
     bool repeatOrders = false,
     FleetId targetFleet = 0,
-    bool clearRoute = false);
+    bool clearRoute = false,
+    bool recordSenderIntent = false);
 
 // Queue a stationary fleet task for the same physical delivery path as route
 // programmes. Starting and stopping work therefore respect communication delay.
@@ -115,10 +116,11 @@ void transfer_fleet_report_outbox(GameState&, PlayerId, FleetId source, FleetId 
     GameState& state,
     PlayerId player,
     FleetId fleet,
-    FleetTask task, UnknownObjectId recoveryTarget = 0);
+    FleetTask task, UnknownObjectId recoveryTarget = 0, bool recordSenderIntent = false);
 
 [[nodiscard]] bool submit_battle_plan_command(GameState&, PlayerId, FleetId, FleetBattlePlan);
 
+void cancel_pending_fleet_commands(Fleet& fleet);
 void deliver_due_fleet_commands(GameState& state);
 void deliver_due_fleet_telemetry(GameState& state);
 void publish_fleet_telemetry(GameState& state, std::uint64_t observationTurn);

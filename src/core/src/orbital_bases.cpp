@@ -285,7 +285,7 @@ void service_orbital_bases(GameState& s, std::uint64_t turn)
                 // immutable telemetry used by missing_fleet_contacts/exports.
                 // Its manifest can later confirm retirement over a faster link.
                 auto contact = f;
-                contact.pendingCommands = fleet_pending_route_and_task_commands(f, s.turn);
+                contact.pendingCommands.clear(); contact.telemetryInTransit = f.telemetryInTransit;
                 s.pendingFleetLossContacts.push_back({std::move(contact), delivery});
             }
             retired.push_back(f.id);

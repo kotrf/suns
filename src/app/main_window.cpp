@@ -1370,10 +1370,8 @@ void MainWindow::updateControls(bool refreshReceivedState)
         const auto* design = fleet_design(state_, *fleet);
         QString status = "Stationary";
         if (fleet->task == FleetTask::RemoteMining) status = "Remote Mining assigned";
-        else if (std::any_of(fleet->pendingCommands.begin(), fleet->pendingCommands.end(), [](const PendingFleetCommand& command) {
-                     return command.task == FleetTask::RemoteMining;
-                 })) {
-            status = "Remote Mining command in flight";
+        else if (const auto* sent = unconfirmed_fleet_program(received, *fleet); sent && sent->task == FleetTask::RemoteMining) {
+            status = "Remote Mining order sent";
         }
         if (fleet->destination) {
             const auto* destinationStar = findStarAtPosition(state_, *fleet->destination);

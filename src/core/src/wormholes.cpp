@@ -319,7 +319,6 @@ bool enter_wormhole(GameState& state, Fleet& fleet, WormholeEndpointId endpoint)
     contact.fuelStalled = false;
     // Signals already emitted before entry survive destruction of their sender.
     contact.telemetryInTransit = fleet.telemetryInTransit;
-    contact.pendingCommands = fleet_pending_route_and_task_commands(fleet, state.turn);
     if (contact.telemetry.ships.empty()) contact.ships = {{contact.design, 1}};
     state.wormholeTransits.push_back({contact, endpoint, turn, overdue,
         overdue + state.wormholeRules.presumedLostGraceTurns});

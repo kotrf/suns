@@ -858,7 +858,7 @@ bool establish_colony(GameState& state, Fleet& fleet, Planet& planet,
             const auto due = empire->pendingPlayerReports.back().deliveryTurn;
             if (due > state.turn + 1) {
                 auto contact = fleet;
-                contact.pendingCommands = fleet_pending_route_and_task_commands(fleet, state.turn);
+                contact.pendingCommands.clear();
                 state.pendingFleetLossContacts.push_back({std::move(contact), due});
             }
         }
@@ -1480,6 +1480,7 @@ bool split_fleet(GameState& state, PlayerId player, const SplitFleetOrder& order
     detached.mobileGate.reset();
     detached.battlePlansInTransit.clear();
     detached.appliedBattlePlanSequence = 0;
+    detached.processedProgramSequence = 0;
     detached.visitor = {}; remaining.visitor = {};
     pause_probe(detached);
     pause_probe(remaining);
@@ -1748,7 +1749,7 @@ bool merge_rendezvous_fleet(GameState& state, Fleet& source, Fleet& destination)
         sourceId);
     const auto due=fleet_report_delivery_turn(state,destination.owner,destination.position,state.turn+1,destination.id);
     if(!local && sourceReported && due>state.turn+1) {
-        oldSource.pendingCommands = fleet_pending_route_and_task_commands(source, state.turn);
+        oldSource.pendingCommands.clear();
         state.pendingFleetLossContacts.push_back({std::move(oldSource),due});
     }
     return true;
@@ -2631,7 +2632,8 @@ bool apply_fleet_command_order(GameState& state, PlayerId player, const Order& o
                 value.queuedWaypoints,
                 value.repeatOrders,
                 value.targetFleet,
-                value.clearRoute);
+                value.clearRoute,
+                !projection);
         } else if constexpr (std::is_same_v<T, EncounterVisitorOrder>) {
             (void)submit_visitor_command(state, player, value);
         } else if constexpr (std::is_same_v<T, SetProbeProgramOrder>) {
@@ -2666,7 +2668,9 @@ bool apply_fleet_command_order(GameState& state, PlayerId player, const Order& o
                 state,
                 player,
                 value.fleet,
-                value.enabled ? FleetTask::RemoteMining : FleetTask::None);
+                value.enabled ? FleetTask::RemoteMining : FleetTask::None,
+                0,
+                !projection);
         } else if constexpr (std::is_same_v<T, OrbitalBaseOrder>) {
             (void)submit_orbital_base_command(state, player, value.fleet, value.command);
         } else if constexpr (std::is_same_v<T, SetMobileBaseOrder>) {
@@ -2676,7 +2680,7 @@ bool apply_fleet_command_order(GameState& state, PlayerId player, const Order& o
             // Only the real service phase executes an admitted jump.
             (void)submit_mobile_gate_command(state, player, value);
         } else if constexpr (std::is_same_v<T, SetFleetTaskOrder>) {
-            (void)submit_fleet_task_command(state, player, value.fleet, value.task, value.recoveryTarget);
+            (void)submit_fleet_task_command(state, player, value.fleet, value.task, value.recoveryTarget, !projection);
         } else if constexpr (std::is_same_v<T, SetFleetElectronicsOrder>) {
             (void)submit_electronics_command(state, player, value.fleet, value.program);
         } else if constexpr (std::is_same_v<T, SetFleetBattlePlanOrder>) {
@@ -3635,6 +3639,15 @@ TurnResult TurnProcessor::process_with_events(
         milestones.push_back({event.id, event.observedTurn, *kind,
             event.planet, event.researchField, event.technologyLevel, event.fleet,
             event.objectObservation ? event.objectObservation->id : UnknownObjectId{0}});
+    }
+    if (!next.sentFleetPrograms.empty()) {
+        std::set<std::pair<PlayerId, FleetId>> contacts;
+        for (const auto& fleet : next.fleets) contacts.emplace(fleet.owner, fleet.id);
+        for (const auto& loss : next.pendingFleetLossContacts) contacts.emplace(loss.lastContact.owner, loss.lastContact.id);
+        for (const auto& transit : next.wormholeTransits)
+            if (transit.status != WormholeTransitStatus::PresumedLost)
+                contacts.emplace(transit.lastContact.owner, transit.lastContact.id);
+        std::erase_if(next.sentFleetPrograms, [&](const auto& sent) { return !contacts.contains(sent.first); });
     }
     return {std::move(next), std::move(events), std::move(movementFuel)};
 }
