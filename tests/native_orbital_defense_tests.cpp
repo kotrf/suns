@@ -447,6 +447,44 @@ void paid_station_weapon_upgrade_preserves_existing_station()
     assert(false);
 }
 
+void station_refit_can_replace_one_gun_with_a_limited_budget()
+{
+    auto state = native_guard_fixture();
+    auto& colony = test::native_defense_home(state);
+    const auto colonyId = colony.id;
+    const auto stationId = colony.nativeOrbit.station;
+    auto fit = station_loadout(*native_orbital_station(state, colony));
+    std::replace(fit.components.begin(), fit.components.end(), ShipComponentType::Laser, ShipComponentType::XRayLaser);
+    fit.components.push_back(ShipComponentType::XRayLaser);
+    assert(complete_station_construction(state, colony, {fit, stationId}));
+    colony.minerals.boranium = 35;
+    set_survey_level(state, 1, colony.star, SurveyLevel::DeepSurvey, state.turn);
+    state.players.front().enemyContacts = {nearby_contact(state)};
+    ShipDesign guard{state.nextShipDesignId++, 1, "Home guard", ShipHullType::Frigate,
+        {ShipComponentType::QuickJump5, ShipComponentType::YakimoraLightPhaser}};
+    state.shipDesigns.push_back(guard);
+    add_guard(state, guard.id, find_star(state, colony.star)->position);
+
+    const auto plan = plan_computer_turn(make_player_view(state, 1));
+    const auto* order = test::native_station_order(plan, colonyId);
+    assert(order && order->construction.refitStation == stationId);
+    auto expected = fit;
+    *std::find(expected.components.begin(), expected.components.end(), ShipComponentType::XRayLaser)
+        = ShipComponentType::YakimoraLightPhaser;
+    assert(order->construction.loadout == expected);
+
+    auto next = TurnProcessor{}.process(state, {plan.orders});
+    for (unsigned year = 0; year < 10; ++year) {
+        const auto& after = *find_planet(next, colonyId);
+        const auto* station = native_orbital_station(next, after);
+        assert(station && station->id == stationId);
+        assert(after.nativeOrbit.service == HabitatService::Normal && after.nativeOrbit.population >= colony.nativeOrbit.population);
+        if (station_loadout(*station) == expected) return;
+        next = TurnProcessor{}.process(next, {});
+    }
+    assert(false);
+}
+
 void paid_guard_weapon_upgrade_preserves_slots_and_other_ships()
 {
     auto state = native_guard_fixture();
@@ -858,6 +896,7 @@ int main()
     paid_station_weapons_can_engage_the_initial_attack_range();
     guard_requires_delivered_threat_and_survival_budget();
     paid_station_weapon_upgrade_preserves_existing_station();
+    station_refit_can_replace_one_gun_with_a_limited_budget();
     paid_guard_weapon_upgrade_preserves_slots_and_other_ships();
     guard_refit_uses_an_affordable_beam();
     reserve_guards_cover_neighboring_orbits();

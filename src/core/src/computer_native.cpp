@@ -102,34 +102,46 @@ bool needs_weapons_research(const GameState& state, const Player& player)
     return false;
 }
 
-ShipComponentType upgraded_beam(ShipComponentType component, std::span<const EquipmentTechnology* const> beams)
+bool improves_beam(const ShipComponentSpec& original, const ShipComponentSpec& candidate)
 {
-    const auto original = component_spec(component);
     const auto score = defensive_beam_score(original);
-    if (original.kind != ShipComponentKind::BeamWeapon || !score) return component;
-    for (const auto* beam : beams) {
-        if (beam->effects.weaponRange < original.weaponRange || (original.gatling && !beam->effects.gatling)
-            || defensive_beam_score(beam->effects) < kBeamUpgradeFactor * score) continue;
-        return beam->component;
-    }
-    return component;
+    return original.kind == ShipComponentKind::BeamWeapon && score > 0
+        && candidate.weaponRange >= original.weaponRange && (!original.gatling || candidate.gatling)
+        && defensive_beam_score(candidate) >= kBeamUpgradeFactor * score;
 }
 
-template <typename TryFit>
-bool try_beam_upgrades(const std::vector<ShipComponentType>& original,
-    std::span<const EquipmentTechnology* const> beams, const TryFit& tryFit)
+template <typename CanFund>
+std::optional<std::vector<ShipComponentType>> affordable_beam_fit(const std::vector<ShipComponentType>& original,
+    std::span<const EquipmentTechnology* const> beams, const CanFund& canFund)
 {
-    // Try the best fit first, then retry with weaker eligible beams. Each
-    // fit is priced with its own mineral bill and construction time.
     auto components = original;
-    while (!beams.empty()) {
+    // Prefer a full fit. Each alternative has its own mineral and time quote.
+    for (auto choices = beams; !choices.empty(); choices = choices.subspan(1)) {
         std::transform(original.begin(), original.end(), components.begin(),
-            [&](ShipComponentType component) { return upgraded_beam(component, beams); });
-        if (components == original) return false;
-        if (tryFit(components, beams)) return true;
-        beams = beams.subspan(1);
+            [&](ShipComponentType component) {
+                const auto fitted = component_spec(component);
+                const auto upgrade = std::find_if(choices.begin(), choices.end(),
+                    [&](const auto* beam) { return improves_beam(fitted, beam->effects); });
+                return upgrade == choices.end() ? component : (*upgrade)->component;
+            });
+        if (components == original) break;
+        if (canFund(components)) return components;
     }
-    return false;
+
+    // Accumulate individually affordable changes in fitting order. Locally
+    // unfundable slots can keep their current gun while others are upgraded.
+    components = original;
+    for (std::size_t slot = 0; slot < original.size(); ++slot) {
+        const auto fitted = component_spec(original[slot]);
+        for (const auto* beam : beams) {
+            if (!improves_beam(fitted, beam->effects)) continue;
+            components[slot] = beam->component;
+            if (canFund(components)) break;
+            components[slot] = original[slot];
+        }
+    }
+    if (components == original) return std::nullopt;
+    return components;
 }
 }
 
@@ -514,21 +526,31 @@ void plan_native_civilization(const PlayerView& view,ComputerTurnPlan& plan,std:
             cost.germanium+=reserve(concentration.germanium);
             return mineral_cargo_sufficient(p->minerals, cost);
         };
-        const auto refit_station = [&](const StationConstruction& project) {
-            if (!can_fund(station_build_cost(project.loadout), station_mineral_cost(project.loadout), project.loadout.hull))
-                return false;
+        const auto can_fund_station = [&](const StationConstruction& project) {
+            return can_fund(station_build_cost(project.loadout), station_mineral_cost(project.loadout), project.loadout.hull);
+        };
+        const auto queue_station_refit = [&](const StationConstruction& project) {
             plan.orders.orders.push_back(QueueStationOrder{p->id, project});
             explain(reason, "Refit paid native station at colony " + std::to_string(p->id));
-            return true;
         };
-        const auto modernize_station = [&](const StationConstruction& project) {
-            return try_beam_upgrades(project.loadout.components, beams, [&](const auto& components, auto) {
+        const auto modernize_station = [&](StationConstruction project) {
+            auto upgraded = affordable_beam_fit(project.loadout.components, beams, [&](const auto& components) {
                 auto candidate = project;
                 candidate.loadout.components = components;
-                return station_construction_valid(state, *p, candidate) && refit_station(candidate);
+                return station_construction_valid(state, *p, candidate) && can_fund_station(candidate);
             });
+            if (!upgraded) return false;
+            project.loadout.components = std::move(*upgraded);
+            queue_station_refit(project);
+            return true;
         };
-        if (work && ((localThreat && modernize_station(*work)) || refit_station(*work))) continue;
+        if (work) {
+            if (localThreat && modernize_station(*work)) continue;
+            if (can_fund_station(*work)) {
+                queue_station_refit(*work);
+                continue;
+            }
+        }
         if (!localThreat) continue;
         if (!covered.contains(p->star)) {
             const auto guard = guard_design(state, *p);
@@ -543,24 +565,32 @@ void plan_native_civilization(const PlayerView& view,ComputerTurnPlan& plan,std:
             for (const auto& stack : fleet_ship_stacks(guard)) {
                 const auto* original = find_ship_design(state, stack.design);
                 if (!original) continue;
-                if (try_beam_upgrades(original->components, beams, [&](const auto& components, auto choices) {
-                    auto design = *original;
-                    design.id = 0;
-                    design.name = "Guard: " + hull_spec(design.hull).name + " refit";
+                auto fitted = *original;
+                fitted.id = 0;
+                fitted.name = "Guard: " + hull_spec(fitted.hull).name + " refit";
+                normalize_ship_design_placement(fitted);
+                std::vector<ShipComponentType> installed;
+                for (const auto& placement : fitted.placements) installed.push_back(placement.component);
+                const auto refit_design = [&](const std::vector<ShipComponentType>& components) {
+                    auto design = fitted;
                     design.components = components;
-                    for (auto& placement : design.placements)
-                        placement.component = upgraded_beam(placement.component, choices);
-                    normalize_ship_design_placement(design);
+                    for (std::size_t slot = 0; slot < design.placements.size(); ++slot)
+                        design.placements[slot].component = components[slot];
+                    return design;
+                };
+                const auto components = affordable_beam_fit(installed, beams, [&](const auto& replacement) {
+                    const auto design = refit_design(replacement);
                     const auto refit = ship_refit_quote(*original, design);
                     if (!refit || !ship_design_available_to_player(state, view.player, design)) return false;
                     const auto cost = refit->netMinerals;
-                    if (!can_fund(refit->work, {std::max(0.0, cost.ironium), std::max(0.0, cost.boranium),
-                            std::max(0.0, cost.germanium)}, current->hull)) return false;
-                    auto [id, name] = design_target(design);
-                    plan.orders.orders.push_back(RefitShipOrder{p->id, guard.id, original->id, id, std::move(name)});
-                    explain(reason, "Refit paid native guard " + std::to_string(guard.id) + " at colony " + std::to_string(p->id));
-                    return true;
-                })) return true;
+                    return can_fund(refit->work, {std::max(0.0, cost.ironium), std::max(0.0, cost.boranium),
+                        std::max(0.0, cost.germanium)}, current->hull);
+                });
+                if (!components) continue;
+                auto [id, name] = design_target(refit_design(*components));
+                plan.orders.orders.push_back(RefitShipOrder{p->id, guard.id, original->id, id, std::move(name)});
+                explain(reason, "Refit paid native guard " + std::to_string(guard.id) + " at colony " + std::to_string(p->id));
+                return true;
             }
             return false;
         };
