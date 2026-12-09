@@ -3615,7 +3615,8 @@ bool read_save_game(QIODevice& device, SaveGameData& data, QString& errorMessage
     if (version >= 135) readMobileGateCommands(stream, loaded.state, loaded.mode == SessionMode::PlayerTurn);
     if (version >= 139) readEmissionActivities(stream, loaded.state);
     if (version >= 140) readSentFleetPrograms(stream, loaded.state, loaded.mode == SessionMode::PlayerTurn);
-    else if (loaded.mode == SessionMode::PlayerTurn) migrateSentFleetPrograms(loaded.state, loaded.pendingOrders.player);
+    else if (stream.status() == QDataStream::Ok) migrateSentFleetPrograms(loaded.state,
+        loaded.mode == SessionMode::PlayerTurn ? std::optional{loaded.pendingOrders.player} : std::nullopt);
     loaded.galaxyConfig.slowResearch = loaded.state.slowResearch;
     if (version<80 && loaded.mode==SessionMode::PlayerTurn) loaded.state.mediumObserver=loaded.pendingOrders.player;
     if (version>=80 && loaded.mode==SessionMode::PlayerTurn

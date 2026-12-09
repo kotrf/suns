@@ -1,8 +1,11 @@
 #include "main_window.hpp"
 #include "route_program_dock.hpp"
+#include "save_game.hpp"
 #include "suns/communications.hpp"
 
 #include <QApplication>
+#include <QBuffer>
+#include <QDataStream>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QTreeWidget>
@@ -141,6 +144,24 @@ void moving_target_uses_received_position_and_stops_later_estimates(MainWindow& 
     assert(rows[0].eta == "≈6" && rows[1].eta == "—");
 }
 
+SaveGameData load_version_139(const SaveGameData& save)
+{
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+    assert(buffer.open(QIODevice::ReadWrite));
+    QString error;
+    assert(write_save_game(buffer, save, error));
+    const auto journal = bytes.lastIndexOf("FPRG");
+    assert(journal > 0);
+    bytes.truncate(journal);
+    assert(buffer.seek(4));
+    QDataStream(&buffer) << quint32{139};
+    assert(buffer.seek(0));
+    SaveGameData loaded;
+    assert(read_save_game(buffer, loaded, error));
+    return loaded;
+}
+
 void sent_navigation_outranks_old_telemetry_without_simulating_delivery(MainWindow& window)
 {
     auto state = world();
@@ -151,16 +172,56 @@ void sent_navigation_outranks_old_telemetry_without_simulating_delivery(MainWind
     fleet.telemetry.position = {25, 0};
     fleet.telemetry.destination = Position{50, 0};
     fleet.telemetry.warp = 1;
-    fleet.pendingCommands.push_back({10, 30, {{75, 0}, 5, {}, {{{125, 0}, 5, {}}}}});
-    MainWindowTestAccess::install(window, state, {1, {}});
-    auto rows = window.selectedFleetRouteProgramRows();
-    assert(rows.size() == 2 && rows[0].warp == 5);
-    assert(rows[0].eta == "≈2" && rows[1].eta == "≈4");
-
     const auto fleetId = fleet.id;
-    MainWindowTestAccess::install(window, state, {1, {MoveFleetOrder{fleetId, {50, 0}, 5}}});
-    rows = window.selectedFleetRouteProgramRows();
-    assert(rows.size() == 1 && rows[0].eta == "≈1"); // New pending edit still has precedence.
+    fleet.pendingCommands.push_back({10, 30, {{75, 0}, 5, {}, {{{125, 0}, 5, {}}}}});
+    fleet.pendingCommands.push_back({9, 40, {{100, 0}, 3}}); // An older order arrives later.
+
+    SaveGameData save;
+    save.campaignId = 1;
+    save.turnToken = 2;
+    save.state = state;
+    save.pendingOrders = {1, {}};
+    const auto checkRestoredRoute = [&](const SaveGameData& restored) {
+        MainWindowTestAccess::install(window, restored.state, restored.pendingOrders);
+        const auto rows = window.selectedFleetRouteProgramRows();
+        assert(rows.size() == 2 && rows[0].warp == 5);
+        assert(rows[0].eta == "≈2" && rows[1].eta == "≈4");
+    };
+    checkRestoredRoute(load_version_139(save));
+
+    save.mode = SessionMode::Host;
+    save.playerTokens = {{1, save.turnToken}};
+    auto restored = load_version_139(save);
+    checkRestoredRoute(restored);
+    const auto& commands = restored.state.fleets.front().pendingCommands;
+    assert(commands.size() == 2 && commands[0].deliveryTurn == 30 && commands[1].deliveryTurn == 40);
+    assert(commands[0].programSequence > commands[1].programSequence && commands[1].programSequence > 0);
+    auto personal = make_player_turn(restored, 1);
+    assert(personal.state.fleets.front().pendingCommands.empty());
+    checkRestoredRoute(personal);
+
+    auto& redacted = personal.state.fleets.front().pendingCommands;
+    redacted = commands;
+    for (auto& command : redacted) command.deliveryTurn = 0;
+    auto restoredPersonal = load_version_139(personal);
+    assert(restoredPersonal.state.fleets.front().pendingCommands.empty());
+    checkRestoredRoute(restoredPersonal);
+
+    MainWindowTestAccess::install(window, restored.state, {1, {MoveFleetOrder{fleetId, {50, 0}, 5}}});
+    const auto rows = window.selectedFleetRouteProgramRows();
+    assert(rows.size() == 1 && rows[0].eta == "≈1");
+
+    restored.state.turn = 30;
+    deliver_due_fleet_commands(restored.state);
+    const auto& receiver = restored.state.fleets.front();
+    assert(receiver.processedProgramSequence == 2 && receiver.telemetry.processedProgramSequence == 0);
+    assert(unconfirmed_fleet_program(restored.state, receiver));
+
+    publish_fleet_telemetry(restored.state, restored.state.turn);
+    assert(!receiver.telemetryInTransit.empty());
+    restored.state.turn = receiver.telemetryInTransit.back().deliveryTurn;
+    deliver_due_fleet_telemetry(restored.state);
+    assert(receiver.telemetry.processedProgramSequence == 2 && !unconfirmed_fleet_program(restored.state, receiver));
 }
 
 double nominalFuel(const RouteProgramDisplayRow& row)

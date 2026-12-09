@@ -71,16 +71,39 @@ void readSentFleetPrograms(QDataStream& stream, GameState& state, bool playerTur
     for (auto& transit : state.wormholeTransits) readReceipt(transit.lastContact);
 }
 
-void migrateSentFleetPrograms(GameState& state, PlayerId player)
+void migrateSentFleetPrograms(GameState& state, std::optional<PlayerId> recipient)
 {
-    // Older personal snapshots could already include redacted outgoing intent.
-    for (auto& fleet : state.fleets) {
-        if (fleet.owner != player) continue;
-        for (const auto& command : fleet.pendingCommands) {
-            if (command.deliveryTurn || command.electronics || command.mobileBase || command.probe
-                || command.visitor || command.orbitalBase || command.mobileGate) continue;
-            state.sentFleetPrograms[{player, fleet.id}] = {1, command.program, command.task};
+    const auto restore = [&](Fleet& fleet) {
+        if (!fleet.id || !find_player(state, fleet.owner) || (recipient && fleet.owner != *recipient)) return;
+        const auto key = std::pair{fleet.owner, fleet.id};
+        if (state.sentFleetPrograms.contains(key)) return;
+        std::vector<PendingFleetCommand*> programs;
+        for (auto& command : fleet.pendingCommands) {
+            // Personal snapshots used zero for redacted delivery dates.
+            if ((recipient && command.deliveryTurn) || command.electronics || command.mobileBase
+                || command.probe || command.visitor || command.orbitalBase || command.mobileGate) continue;
+            programs.push_back(&command);
         }
-        fleet.pendingCommands.clear();
-    }
+        // Legacy queues use delivery order. Recover the latest sender intent
+        // by issue year and retain the stored order for commands from that year.
+        std::stable_sort(programs.begin(), programs.end(), [](const auto* a, const auto* b) {
+            return a->issuedTurn < b->issuedTurn;
+        });
+        std::uint64_t sequence{};
+        for (auto* command : programs) command->programSequence = ++sequence;
+        if (!programs.empty()) {
+            const auto& last = *programs.back();
+            state.sentFleetPrograms.emplace(key, SentFleetProgram{sequence, last.program, last.task});
+        }
+        if (recipient) fleet.pendingCommands.clear();
+    };
+    for (auto& fleet : state.fleets) restore(fleet);
+    if (recipient) return;
+    const auto restoreContact = [&](Fleet& contact) {
+        if (std::none_of(state.fleets.begin(), state.fleets.end(), [&](const auto& fleet) {
+                return fleet.id == contact.id && fleet.owner == contact.owner;
+            })) restore(contact);
+    };
+    for (auto& loss : state.pendingFleetLossContacts) restoreContact(loss.lastContact);
+    for (auto& transit : state.wormholeTransits) restoreContact(transit.lastContact);
 }
