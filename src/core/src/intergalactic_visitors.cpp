@@ -191,7 +191,7 @@ bool submit_visitor_command(GameState& s, PlayerId owner, const EncounterVisitor
     const auto delivery = s.turn + communication_delay_turns(s, owner, f->position);
     if (delivery == s.turn) {
         apply_visitor_command(s, *f, mission);
-        if (!order.visitor) f->pendingCommands.clear();
+        if (!order.visitor) cancel_pending_fleet_commands(*f);
     }
     else { PendingFleetCommand c; c.issuedTurn = s.turn; c.deliveryTurn = delivery; c.visitor = mission; f->pendingCommands.push_back(c); }
     return true;

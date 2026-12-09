@@ -37,8 +37,8 @@ to Interstellar Traveler; the Technical Guide's IS label is not used for it.
 | Armor | 12 | Armor / compatible mixed / General |
 | Alien Miner and Orbital Adjuster | 2 | Mining robot |
 
-A bank contains one model with a quantity up to its original capacity. Typed
-banks reject incompatible models. Every fitted copy adds its own mass, resource
+Equipment banks group cells that share compatibility rules. Each cell accepts
+one compatible model. Every fitted copy adds its own mass, resource
 bill and mineral bill. Host orders independently enforce fitting and research;
 dragging a locked item cannot bypass those checks. Unknown component/hull IDs
 are rejected rather than becoming an empty or free component.
@@ -116,6 +116,6 @@ cannot exchange new component IDs; all PBEM participants need the new build.
 Tests cover costs and ratings, every technology prerequisite, racial/acquisition
 gates, compatible and incompatible banks, invalid IDs, forged host orders,
 actual ship construction, old module properties, all 113 save/order round trips,
-v59/v17 compatibility, UI drag/drop, search, filters and multi-copy banks.
+v59/v17 compatibility, UI drag/drop, search, filters and mixed equipment banks.
 
 Bombing, minefield, strategic EW and emission rules are described in [Strategic operations](strategic-operations.md).

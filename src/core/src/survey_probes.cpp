@@ -176,7 +176,7 @@ bool submit_probe_command(GameState& s, PlayerId owner, const SetProbeProgramOrd
     for (const auto& k : player->surveyKnowledge) if (k.observedTurn <= s.turn) command.knowledge.push_back({k.star, k.level, k.observedTurn});
     record_command_transmission(s, owner, f->position, s.turn);
     const auto delivery = s.turn + communication_delay_turns(s, owner, f->position);
-    if (delivery == s.turn) { apply_probe_command(s, *f, command); if (order.action == ProbeAction::Stop) f->pendingCommands.clear(); }
+    if (delivery == s.turn) { apply_probe_command(s, *f, command); if (order.action == ProbeAction::Stop) cancel_pending_fleet_commands(*f); }
     else { PendingFleetCommand packet; packet.issuedTurn = s.turn; packet.deliveryTurn = delivery; packet.probe = std::move(command); f->pendingCommands.push_back(std::move(packet)); }
     return true;
 }

@@ -65,9 +65,9 @@ and armor damage points. IS/SS/WM/SD/HE identify the hull-access families.
 
 ## Fitting banks
 
-Each semicolon separates a distinct original bank. A bank takes one equipment
-model at a time, with quantity zero through its listed capacity. The engine bank
-must be complete and homogeneous; engine count does not multiply fleet speed.
+Each semicolon separates a distinct original bank. Suns! uses the listed
+capacities and compatibility masks. Engines require a complete set of one model.
+Each other fitting cell holds a compatible component independently.
 S/E/M means Scanner/Electrical/Mechanical; Sh/A means Shield/Armor; W means Weapon
 (beam or torpedo); ML means Mine layer. General accepts Scanner, Shield, Armor,
 Weapon, Mine layer, Electrical or Mechanical equipment, but not engines, bombs
@@ -110,10 +110,10 @@ or mining robots.
 
 The designer expands each bank into individual cells with stable IDs, shows the
 accepted equipment classes and bank capacity in tooltips, and scrolls larger
-layouts. Fitting from the catalog replaces/fills the entire selected bank;
-Delete/double-click removes one equipment cell. Removing an engine removes the
-complete engine bank. Moving a fitted cell cannot mix models in a destination
-bank. Automatic placement prefers dedicated/narrow banks to general banks.
+layouts. Fitting from the catalog and removing a module affect the selected
+cell. Fitting or removing an engine applies to the full engine set. Automatic
+placement prefers dedicated cells and can rearrange tentative placements when
+compatibility masks overlap.
 
 Current Suns! scanners, including Anomaly Detector, use Scanner slots. Relay
 Array and Antimatter Generator use Electrical slots. Fuel Tank, Cargo Pod,
@@ -183,7 +183,7 @@ which already owns a legacy design. All PBEM participants need the new build
 to exchange reference-hull designs.
 
 Tests cover the original key statistics, all access/tech gates, typed and
-homogeneous banks, host-side rejection, tanker generation/support, remote
+mixed equipment cells, homogeneous engine sets, host-side rejection, tanker generation/support, remote
 mining, UI fitting/scrolling/research queueing, all 32 hull IDs in save/order
 round trips, player export, malformed access flags and actual v55/v13
 compatibility fixtures.

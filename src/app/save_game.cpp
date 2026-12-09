@@ -44,7 +44,7 @@ namespace suns {
 namespace {
 
 constexpr quint32 kSaveMagic = 0x53554E53u; // "SUNS"
-constexpr quint32 kSaveFormatVersion = 139;
+constexpr quint32 kSaveFormatVersion = 140;
 constexpr quint32 kProductionExtensionMagic = 0x50524F44u; // PROD
 constexpr quint32 kOldestSupportedSaveFormatVersion = 12;
 constexpr quint32 kTurnOrderMagic = 0x534F5244u; // "SORD"
@@ -2500,6 +2500,7 @@ void readProductionExtension(QDataStream& stream, GameState& value)
 #include "economy_save.inc"
 #include "production_queue_save.inc"
 #include "battle_plans_save.inc"
+#include "sent_fleet_programs_save.inc"
 
 void writeGameState(QDataStream& stream, const GameState& value)
 {
@@ -3481,6 +3482,7 @@ bool write_save_game(QIODevice& device, const SaveGameData& data, QString& error
     writeRemoteGeology(stream, data.state);
     writeMobileGateCommands(stream, data.state, data.mode == SessionMode::PlayerTurn);
     writeEmissionActivities(stream, data.state);
+    writeSentFleetPrograms(stream, data.state);
 
     if (stream.status() != QDataStream::Ok) {
         errorMessage = "Failed while serializing the Suns! save game.";
@@ -3612,6 +3614,9 @@ bool read_save_game(QIODevice& device, SaveGameData& data, QString& errorMessage
     if (version >= 134) readRemoteGeology(stream, loaded.state);
     if (version >= 135) readMobileGateCommands(stream, loaded.state, loaded.mode == SessionMode::PlayerTurn);
     if (version >= 139) readEmissionActivities(stream, loaded.state);
+    if (version >= 140) readSentFleetPrograms(stream, loaded.state, loaded.mode == SessionMode::PlayerTurn);
+    else if (stream.status() == QDataStream::Ok) migrateSentFleetPrograms(loaded.state,
+        loaded.mode == SessionMode::PlayerTurn ? std::optional{loaded.pendingOrders.player} : std::nullopt);
     loaded.galaxyConfig.slowResearch = loaded.state.slowResearch;
     if (version<80 && loaded.mode==SessionMode::PlayerTurn) loaded.state.mediumObserver=loaded.pendingOrders.player;
     if (version>=80 && loaded.mode==SessionMode::PlayerTurn
@@ -3931,14 +3936,13 @@ SaveGameData make_player_turn(const SaveGameData& host, PlayerId player)
     const auto* recipient = find_player(host.state, player);
     if (!recipient || recipient->controller != PlayerController::Human)
         throw std::invalid_argument("Only human empires receive player turn files");
-    const auto view = make_player_view(host.state, player);
     SaveGameData packet;
     packet.mode = SessionMode::PlayerTurn;
     packet.campaignId = host.campaignId;
     packet.turnToken = host.playerTokens.at(player);
     packet.galaxyConfig = host.galaxyConfig;
     packet.galaxyConfig.seed = 0;
-    packet.state = view.state;
+    packet.state = make_player_view(host.state, player).state;
     packet.pendingOrders = {player, {}};
     for (const auto& event : host.strategicMessages)
         if (event.recipient == player) packet.strategicMessages.push_back(event);

@@ -1129,6 +1129,11 @@ void moving_transit_outcomes_have_identical_undelivered_packets()
     other.destination.reset(); other.telemetry.destination.reset();
     other.arrivalAction.reset(); other.telemetry.arrivalAction.reset();
     other.telemetryInTransit.clear();
+    FleetRouteProgram stop;
+    stop.clearRoute = true;
+    moving.pendingCommands.push_back({state.turn, state.turn + 10, stop});
+    moving.pendingCommands.back().programSequence = 1;
+    state.sentFleetPrograms[{1, moving.id}] = {1, stop};
     state.fleets.push_back(other);
     state.nextFleetId = 3;
     auto lost = initial, alive = initial;
@@ -1141,6 +1146,8 @@ void moving_transit_outcomes_have_identical_undelivered_packets()
     const auto lostPacket = make_player_turn(lost, 1), alivePacket = make_player_turn(alive, 1);
     assert(lostPacket.state.fleets[0].id == 1 && alivePacket.state.fleets[0].id == 1);
     assert(lostPacket.state.fleets[0].position.x == 300 && alivePacket.state.fleets[0].position.x == 300);
+    const auto* sent = unconfirmed_fleet_program(lostPacket.state, lostPacket.state.fleets[0]);
+    assert(lostPacket.state.fleets[0].pendingCommands.empty() && sent && sent->route.clearRoute);
     assert(lostPacket.state.wormholeTransits.empty() && alivePacket.state.wormholeTransits.empty());
     QTemporaryDir dir;
     QString error;
@@ -1573,6 +1580,13 @@ void equipment_catalog_round_trip()
         value.pendingOrders.orders.push_back(CreateShipDesignOrder{design.name, hull, design.components, design.placements});
         value.pendingDescriptions.push_back(QString::fromStdString(design.name));
     }
+    const ShipDesign mixed{value.state.nextShipDesignId++, 1, "Mixed frigate", ShipHullType::Frigate,
+        {ShipComponentType::QuickJump5, ShipComponentType::StarsFuelTank, ShipComponentType::Laser, ShipComponentType::StarsCargoPod},
+        {{100, ShipComponentType::QuickJump5}, {204, ShipComponentType::StarsFuelTank},
+         {202, ShipComponentType::Laser}, {203, ShipComponentType::StarsCargoPod}}};
+    value.state.shipDesigns.push_back(mixed);
+    value.pendingOrders.orders.push_back(CreateShipDesignOrder{"Mixed frigate II", mixed.hull, mixed.components, mixed.placements});
+    value.pendingDescriptions.push_back("Save mixed frigate");
     QString error;
     const auto path = dir.filePath("equipment.suns");
     assert(write_save_game_file(path, value, error));
@@ -1590,7 +1604,8 @@ void equipment_catalog_round_trip()
     TurnOrderFileData imported;
     assert(read_turn_order_file(packetPath, imported, error));
     assert(imported.orders.orders.size() == value.pendingOrders.orders.size());
-    assert(std::get<CreateShipDesignOrder>(imported.orders.orders.back()).components.back() == ShipComponentType::Superlatanium);
+    const auto& mixedOrder = std::get<CreateShipDesignOrder>(imported.orders.orders.back());
+    assert(mixedOrder.components == mixed.components && mixedOrder.placements == mixed.placements);
     auto host = value;
     host.mode = SessionMode::Host;
     host.playerTokens = {{1, 10}};
@@ -1599,7 +1614,10 @@ void equipment_catalog_round_trip()
     SaveGameData exported;
     assert(read_save_game_file(exportPath, exported, error));
     assert(exported.mode == SessionMode::PlayerTurn && exported.state.shipDesigns.size() == value.state.shipDesigns.size());
-    assert(exported.state.shipDesigns.back().components.back() == ShipComponentType::Superlatanium);
+    assert(exported.state.shipDesigns.back().placements == mixed.placements);
+    const auto next = TurnProcessor{}.process(host.state, {{1, {mixedOrder}}});
+    const auto* built = find_ship_design(next, host.state.nextShipDesignId);
+    assert(built && built->name == mixedOrder.name && built->placements == mixed.placements);
     // v59 has the same record shape but rejects v60 equipment IDs.
     QFile file(path);
     assert(file.open(QIODevice::ReadWrite));

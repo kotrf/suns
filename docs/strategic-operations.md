@@ -28,7 +28,9 @@ sweeping does not protect this year's approach. Remote Mining retains its
 existing extraction phase and starts extraction the following year. Science
 collection still requires active sensors when appropriate; scheduling work does
 not wake a passive fleet. Persistent work stays assigned until cancelled or
-replaced, even when no remaining objective is currently available.
+replaced, even when no remaining objective is currently available. **Current
+program** shows the assignment after arrival and gives the report year when
+the last received status is older than the current turn.
 
 ## Bombardment
 

@@ -488,18 +488,21 @@ private:
         const auto fullTitle = QString::fromStdString(ship_slot_name(slot_));
         const auto title = slot_.bank ? QString("Bank %1\n%2").arg(slot_.bank).arg(fontMetrics().elidedText(fullTitle, Qt::ElideRight, 68))
             : QString("%1 #%2").arg(fullTitle).arg(slot_.id);
-        const auto bankHint = slot_.bank ? QString("\n%1 — bank %2, up to %3 identical components. Fit fills the bank; Delete removes one cell.")
+        const auto bankHint = slot_.bank ? QString("\n%1 bank %2 · %3 cells")
             .arg(fullTitle).arg(slot_.bank).arg(slot_.bankCapacity) : QString{};
+        const bool engine = slot_.category == ShipSlotCategory::Engine;
+        const auto fitHint = engine ? "\nFitting an engine equips every engine cell with that model." : "";
         if (component_) {
             const auto fullName = QString::fromStdString(component_spec(*component_).name);
             setText(QString("%1\n%2").arg(title, fontMetrics().elidedText(fullName, Qt::ElideRight, 70)));
             setAccessibleName(QString("%1 slot, bank %2, %3 fitted").arg(fullTitle).arg(slot_.bank).arg(fullName));
-            setToolTip(fullName + '\n' + componentCatalogDescription(*component_) + bankHint
-                + "\n\nDrag to another compatible slot. Double-click or press Delete to remove.");
+            setToolTip(fullName + '\n' + componentCatalogDescription(*component_) + bankHint + fitHint
+                + (engine ? "\n\nDouble-click or press Delete to remove the engine set."
+                          : "\n\nDrag to another compatible cell. Double-click or press Delete to remove this module."));
         } else {
             setText(QString("%1\nEmpty").arg(title));
             setAccessibleName(QString("%1 slot, bank %2, empty").arg(fullTitle).arg(slot_.bank));
-            setToolTip("Select this cell and use Fit selected, or drag a compatible component here." + bankHint);
+            setToolTip("Select this cell and use Fit selected, or drag a compatible component here." + bankHint + fitHint);
         }
     }
 
@@ -1065,21 +1068,6 @@ void ShipDesignerDialog::fitComponent(
         return;
     }
 
-    if (targetSlot->bank && source == 0) {
-        std::erase_if(placements_, [&](const auto& placed) {
-            return std::any_of(hull.fittingSlots.begin(), hull.fittingSlots.end(), [&](const auto& slot) {
-                return slot.id == placed.slot && slot.bank == targetSlot->bank;
-            });
-        });
-        for (const auto& slot : hull.fittingSlots)
-            if (slot.bank == targetSlot->bank) placements_.push_back({slot.id, component});
-        selectedSlot_ = target;
-        refreshSlotGrid();
-        updatePreview();
-        return;
-    }
-
-    const auto previous = placements_;
     auto sourcePlacement = placements_.end();
     if (source != 0) {
         sourcePlacement = std::find_if(placements_.begin(), placements_.end(), [&](const ShipComponentPlacement& placed) {
@@ -1110,21 +1098,6 @@ void ShipDesignerDialog::fitComponent(
         }
         sourcePlacement->component = displaced;
         targetPlacement->component = component;
-    }
-    for (const auto& slot : hull.fittingSlots) {
-        if (!slot.bank) continue;
-        std::optional<ShipComponentType> model;
-        for (const auto& cell : hull.fittingSlots) {
-            if (cell.bank != slot.bank) continue;
-            const auto placed = std::find_if(placements_.begin(), placements_.end(), [&](const auto& p) { return p.slot == cell.id; });
-            if (placed == placements_.end()) continue;
-            if (model && *model != placed->component) {
-                placements_ = previous;
-                fitMessage_->setText("A bank holds one component model. Fit from the catalog to replace the whole bank.");
-                return;
-            }
-            model = placed->component;
-        }
     }
     selectedSlot_ = target;
     refreshSlotGrid();

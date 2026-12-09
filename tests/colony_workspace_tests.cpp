@@ -173,6 +173,16 @@ struct MainWindowTestAccess {
         set_survey_level(w.state_, 1, 1, SurveyLevel::DeepSurvey, w.state_.turn);
         w.rebuildScene();
     }
+    static void showWorld(MainWindow& w, const GameState& state, StarId star, std::vector<Order> orders = {})
+    {
+        w.state_ = state;
+        w.pendingOrders_ = {1, std::move(orders)};
+        w.pendingDescriptions_.clear();
+        w.selection_.star = star;
+        w.selection_.fleet.reset();
+        w.rebuildScene();
+        w.refreshColonyWorkspace();
+    }
 };
 } // namespace suns
 
@@ -186,6 +196,69 @@ static void settle()
 static bool fullyVisible(QWidget* widget, QWidget* container)
 {
     return widget->isVisible() && container->rect().contains(QRect(widget->mapTo(container, QPoint{}), widget->size()));
+}
+
+static void xenocrystal_row_uses_received_deposit(suns::MainWindow& window, QTreeWidget* table, QDockWidget* overview)
+{
+    using namespace suns;
+    auto state = make_demo_game();
+    state.turn = 10;
+    auto& player = state.players.front();
+    player.surveyKnowledge.clear();
+    player.surveyedStars.clear();
+    player.technology.levels[std::size_t(ResearchField::Construction)] = 8;
+    player.technology.levels[std::size_t(ResearchField::Electronics)] = 8;
+    auto& colony = state.planets.front();
+    colony.population = 100'000;
+    colony.mines = 100;
+    colony.xenocrystal = {32, 3, 24, 1};
+    auto& fleet = state.fleets.front();
+    fleet.design = kColonyShipDesignId;
+    fleet.ships = {{fleet.design, 1}};
+    fleet.colonists = 0;
+    fleet.minerals = {};
+    fleet.telemetry = {};
+    fleet.telemetry = confirmed_fleet_telemetry(state, fleet);
+
+    set_survey_level(state, 1, colony.star, SurveyLevel::GeologicalSurvey, state.turn);
+    MainWindowTestAccess::showWorld(window, state, colony.star);
+    assert(table->topLevelItemCount() == 3);
+
+    set_survey_level(state, 1, colony.star, SurveyLevel::DeepSurvey, state.turn);
+    colony.xenocrystal.surface = 25; // The delivered stock is still 24 kt.
+    MainWindowTestAccess::showWorld(window, state, colony.star);
+    settle();
+    assert(table->topLevelItemCount() == 4 && fullyVisible(table, overview));
+    auto* row = table->topLevelItem(3);
+    assert(row->text(0) == "Xenocrystal" && row->text(1) == "24" && row->text(2) == "3" && row->text(3) == "—");
+    assert(row->toolTip(3).contains("3 of 32 kt remain underground"));
+    assert(table->visualItemRect(row).bottom() < table->viewport()->height());
+
+    MainWindowTestAccess::showWorld(window, state, colony.star, {TransferXenocrystalOrder{{colony.id, 0}, {0, fleet.id}, 5}});
+    assert(table->topLevelItem(3)->text(1) == "19");
+    ++state.turn;
+    colony.xenocrystal = {32, 0, 32, 3};
+    set_survey_level(state, 1, colony.star, SurveyLevel::DeepSurvey, state.turn);
+    MainWindowTestAccess::showWorld(window, state, colony.star);
+    assert(table->topLevelItem(3)->text(1) == "32" && table->topLevelItem(3)->text(2) == "0");
+
+    auto& foreign = state.planets[1];
+    foreign.owner = 2;
+    foreign.xenocrystal = {30, 8, 12, 4};
+    set_survey_level(state, 1, foreign.star, SurveyLevel::DeepSurvey, state.turn);
+    MainWindowTestAccess::showWorld(window, state, foreign.star);
+    assert(table->topLevelItem(3)->text(1) == "—" && table->topLevelItem(3)->text(2) == "—");
+    assert(table->topLevelItem(3)->toolTip(0).contains("8 of 30 kt remain underground"));
+
+    ++state.turn;
+    foreign.xenocrystal.remaining = 0;
+    set_survey_level(state, 1, foreign.star, SurveyLevel::DeepSurvey, state.turn);
+    MainWindowTestAccess::showWorld(window, state, foreign.star);
+    assert(table->topLevelItem(3)->text(1) == "—" && table->topLevelItem(3)->text(2) == "—");
+    assert(table->topLevelItem(3)->toolTip(0).contains("0 of 30 kt remain underground"));
+
+    MainWindowTestAccess::deselect(window);
+    assert(table->topLevelItemCount() == 3);
 }
 
 static void key(QWidget* widget, int code)
@@ -317,6 +390,7 @@ int main(int argc, char** argv)
     minerals->setFont(originalFont);
     minerals->setStyleSheet(originalStyle);
     settle();
+    xenocrystal_row_uses_received_deposit(window, minerals, overview);
 
     MainWindowTestAccess::environment(window, 50);
     settle();
