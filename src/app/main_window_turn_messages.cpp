@@ -146,7 +146,10 @@ QString event_subject(const GameState& state, const GameEvent& event)
     case GameEventKind::SampleDepleted: subject = QString("Object X%1: no physical specimen remains").arg(event.quantity); break;
     case GameEventKind::SampleHoldFull: subject = QString("%1: specimen X%2 needs 5 kt of free hold").arg(fleetName).arg(event.quantity); break;
     case GameEventKind::XenocrystalDiscovered: subject = QString("%1: finite xenocrystal deposit discovered — %2 units remaining").arg(planetName).arg(event.quantity); break;
-    case GameEventKind::XenocrystalAcquired: subject = QString("%1: %2 xenocrystals physically transferred").arg(planetName).arg(event.quantity); break;
+    case GameEventKind::XenocrystalAcquired:
+        subject = QString("%1 xenocrystals physically transferred").arg(event.quantity);
+        if (!planetName.isEmpty()) subject.prepend(planetName + ": ");
+        break;
     case GameEventKind::XenocrystalDepleted: subject = QString("%1: xenocrystal deposit exhausted; surface cache %2 units").arg(planetName).arg(event.quantity); break;
     case GameEventKind::ResonanceProjectStatus:
         subject = event.quantity > 600
@@ -561,27 +564,22 @@ QString event_text(const GameState& state, const GameEvent& event)
     QString text;
     if (event.kind == GameEventKind::NativeOrbitalSupportRestored || event.kind == GameEventKind::NativeOrbitalReserveUsed
         || event.kind == GameEventKind::NativeOrbitalSupportFailure) {
-        text = event_subject(state, event) + QString("\nObserved turn %1; received turn %2.\n"
-            "Paid I/B/G: %3 / %4 / %5 kt. Remaining reserve: %6 support kits.\n"
+        text = event_subject(state, event) + QString("\nPaid I/B/G: %1 / %2 / %3 kt. Remaining reserve: %4 support kits.\n"
             "One kit covers up to 25,000 residents for one annual bill. Reserve operation stops growth and production. "
             "Each year, 10% of residents without supplies or kits are lost. Deliver minerals or evacuate before stocks run out.")
-            .arg(qulonglong(event.observedTurn)).arg(qulonglong(event.turn))
             .arg(event.deliveredMinerals.ironium).arg(event.deliveredMinerals.boranium).arg(event.deliveredMinerals.germanium)
             .arg(event.quantity);
     } else if (event.kind == GameEventKind::NativeOrbitalRadiationLoss) {
-        text = event_subject(state, event) + QString("\nObserved turn %1; received turn %2.\n"
-            "These residents were lost aboard the inhabited station. Refit a stronger radiation screen or evacuate. "
-            "Protection changes only when the paid refit completes.")
-            .arg(qulonglong(event.observedTurn)).arg(qulonglong(event.turn));
+        text = event_subject(state, event) + "\nThese residents were lost aboard the inhabited station. "
+            "Refit a stronger radiation screen or evacuate. Protection changes only when the paid refit completes.";
     } else if (event.kind == GameEventKind::ResonanceProjectStatus) {
         text = event_subject(state,event) + QString("\nObserved turn %1; received turn %2.\nProgress: %3 / 600 work.")
             .arg(qulonglong(event.observedTurn)).arg(qulonglong(event.turn)).arg(event.quantity <= 600 ? event.quantity : 0);
         if (event.quantity > 600) text += QString("\nAwaiting %1 physically delivered xenocrystals.").arg(event.quantity-600);
         return text;
     } else if (event.kind == GameEventKind::RemoteMiningOutput) {
-        text = event_subject(state, event) + QString("\nObserved turn %1; received turn %2.\n"
-            "Ore was added to the world's mineral stockpile, not the miner's hold. History records this report in its receiving year.")
-            .arg(qulonglong(event.observedTurn)).arg(qulonglong(event.turn));
+        text = event_subject(state, event) + "\nThe ore went into the world's mineral stockpile. "
+            "History records it in the year the report arrived.";
     } else if ((event.kind >= GameEventKind::Bombardment && event.kind <= GameEventKind::EmissionDetected)
         || event.kind==GameEventKind::PlanetaryAftermath) {
         text = event_subject(state,event) + QString("\nObserved turn %1; received turn %2.\nPosition: %3, %4.")
@@ -602,8 +600,7 @@ QString event_text(const GameState& state, const GameEvent& event)
         else if(event.kind==GameEventKind::Bombardment) text += "\nReported population and installation losses are from this bombardment. Current colony conditions may have changed since the observation.";
         text+=aftermath_text(event);
         return text.toHtmlEscaped().replace("\n","<br>");
-    }
-    if (event.kind >= GameEventKind::AnomalyDetected && event.kind <= GameEventKind::WormholeCollapsed) {
+    } else if (event.kind >= GameEventKind::AnomalyDetected && event.kind <= GameEventKind::WormholeCollapsed) {
         text = event_subject(state, event) + QString("\nObservation: turn %1. Report received: turn %2.\nPosition: %3, %4.\n")
             .arg(static_cast<qulonglong>(event.observedTurn)).arg(static_cast<qulonglong>(event.turn))
             .arg(event.position.x, 0, 'f', 1).arg(event.position.y, 0, 'f', 1);
@@ -611,14 +608,12 @@ QString event_text(const GameState& state, const GameEvent& event)
             ? "No emergence report has arrived. This is an assessment from missing contact, not immediate proof of destruction."
             : "Natural wormholes drift and may collapse. Exit knowledge is partial; transit can destroy the entire fleet.";
         return text.toHtmlEscaped().replace("\n", "<br>");
-    }
-    if (event.kind == GameEventKind::RemoteGeologyObserved) {
+    } else if (event.kind == GameEventKind::RemoteGeologyObserved) {
         const auto c = event.deliveredMinerals;
         return event_subject(state, event) + QString("\nObserved by fleet #%1 in year %2. Received in year %3.\nDeposit estimates: I %4 / B %5 / G %6.")
             .arg(event.fleet).arg(qulonglong(event.observedTurn)).arg(qulonglong(event.turn))
             .arg(geology_band_text(c.ironium), geology_band_text(c.boranium), geology_band_text(c.germanium));
-    }
-    if (event.kind == GameEventKind::SystemSurveyed) {
+    } else if (event.kind == GameEventKind::SystemSurveyed) {
         QString detail;
         if (event.surveyLevel == SurveyLevel::SystemScan) {
             detail = "Ordinary scanner contact — planetary parameters require orbit or a penetrating scanner";
@@ -786,28 +781,9 @@ QString event_text(const GameState& state, const GameEvent& event)
         const auto planetName = planet
             ? QString::fromStdString(planet->name)
             : QString("Colony %1").arg(event.planet);
-        QString itemName;
-        if (event.productionKind == ProductionKind::ShipRefit) itemName = "Ship refit";
-        else if (event.productionKind == ProductionKind::Terraforming) itemName = "Terraforming";
-        else if (event.productionKind == ProductionKind::AdvancedFactory) itemName = "Advanced factory";
-        else if (event.productionKind == ProductionKind::AdvancedMine) itemName = "Advanced mine";
-        else if (event.productionKind == ProductionKind::UpgradeFactory) itemName = "Factory upgrade";
-        else if (event.productionKind == ProductionKind::UpgradeMine) itemName = "Mine upgrade";
-        else if (event.productionKind == ProductionKind::Factory) itemName = "Basic factory";
-        else if (event.productionKind == ProductionKind::Mine) itemName = "Mine";
-        else if (event.productionKind == ProductionKind::ReconstructFactory) itemName = "Factory reconstruction";
-        else if (event.productionKind == ProductionKind::ReconstructMine) itemName = "Mine reconstruction";
-        else if (event.productionKind == ProductionKind::CleanupContamination) itemName = "Contamination cleanup";
-        else if (event.productionKind == ProductionKind::OrbitalStation) itemName = "Orbital station";
-        else if (event.productionKind == ProductionKind::ColonyDefense) itemName = "Colony defense";
-        else if (const auto* design = find_ship_design(state, event.shipDesign)) {
-            itemName = QString::fromStdString(design->name);
-        } else {
-            itemName = "Ship";
-        }
         text = QString("Turn %1  •  %2 completed on %3")
                    .arg(static_cast<qulonglong>(event.turn))
-                   .arg(itemName, planetName);
+                   .arg(production_item_name(state, event), planetName);
     } else if (event.kind == GameEventKind::ColonyFounded) {
         const auto planetName = planet
             ? QString::fromStdString(planet->name)
@@ -892,35 +868,16 @@ QString event_text(const GameState& state, const GameEvent& event)
                    .arg(planetName)
                    .arg(event.quantity)
                    .arg(QString::fromStdString(research_field_name(event.researchField)));
-    } else {
-        const auto planetName = planet
-            ? QString::fromStdString(planet->name)
-            : QString("Colony %1").arg(event.planet);
-        QString itemName;
-        if (event.productionKind == ProductionKind::ShipRefit) itemName = "Ship refit";
-        else if (event.productionKind == ProductionKind::Terraforming) itemName = "Terraforming";
-        else if (event.productionKind == ProductionKind::AdvancedFactory) itemName = "Advanced factory";
-        else if (event.productionKind == ProductionKind::AdvancedMine) itemName = "Advanced mine";
-        else if (event.productionKind == ProductionKind::UpgradeFactory) itemName = "Factory upgrade";
-        else if (event.productionKind == ProductionKind::UpgradeMine) itemName = "Mine upgrade";
-        else if (event.productionKind == ProductionKind::Factory) itemName = "Basic factory";
-        else if (event.productionKind == ProductionKind::Mine) itemName = "Mine";
-        else if (event.productionKind == ProductionKind::ReconstructFactory) itemName = "Factory reconstruction";
-        else if (event.productionKind == ProductionKind::ReconstructMine) itemName = "Mine reconstruction";
-        else if (event.productionKind == ProductionKind::CleanupContamination) itemName = "Contamination cleanup";
-        else if (event.productionKind == ProductionKind::OrbitalStation) itemName = "Orbital station";
-        else if (event.productionKind == ProductionKind::ColonyDefense) itemName = "Colony defense";
-        else if (const auto* design = find_ship_design(state, event.shipDesign)) {
-            itemName = QString::fromStdString(design->name);
-        } else {
-            itemName = "Ship";
-        }
+    } else if (event.kind == GameEventKind::ProductionWaitingForMinerals
+        || event.kind == GameEventKind::ProductionWaitingForShipyard) {
         const auto reason = event.kind == GameEventKind::ProductionWaitingForShipyard
             ? "requires an orbital shipyard"
             : "is waiting for minerals";
         text = QString("Turn %1  •  Warning: %2 on %3 %4")
                    .arg(static_cast<qulonglong>(event.turn))
-                   .arg(itemName, planetName, reason);
+                   .arg(production_item_name(state, event), event_planet_name(state, event), reason);
+    } else {
+        text = event_subject(state, event);
     }
 
     text+=aftermath_text(event);

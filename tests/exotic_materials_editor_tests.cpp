@@ -16,9 +16,11 @@
 #include <QDataStream>
 #include <QFile>
 #include <QLabel>
+#include <QListWidget>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QTemporaryDir>
+#include <QTextBrowser>
 #include <QTreeWidget>
 #include <cassert>
 #include <cmath>
@@ -306,9 +308,69 @@ struct MainWindowTestAccess {
     static void transit(MainWindow& w) { w.openGateTransit(); }
     static const auto& orders(const MainWindow& w) { return w.pendingOrders_.orders; }
     static const auto& state(const MainWindow& w) { return w.state_; }
+    static void showReports(MainWindow& w, const std::vector<GameEvent>& events) {
+        w.installTurnMessages();
+        w.hiddenTurnMessageClasses_.clear();
+        w.resetTurnMessages();
+        w.appendTurnMessages(events);
+    }
 };
 }
 namespace {
+void xenocrystal_reports_keep_their_own_details(MainWindow& w)
+{
+    auto state = fixture();
+    auto& colony = state.planets.front();
+    colony.mines = 25;
+    colony.xenocrystal = {24, 1, 23, 0};
+    set_survey_level(state, 1, colony.star, SurveyLevel::DeepSurvey, state.turn);
+    auto turn = TurnProcessor{}.process_with_events(state, {});
+    const auto depleted = std::find_if(turn.events.begin(), turn.events.end(), [](const auto& event) {
+        return event.kind == GameEventKind::XenocrystalDepleted;
+    });
+    assert(depleted != turn.events.end() && depleted->quantity == 24);
+
+    auto discovered = *depleted;
+    discovered.id = 9'001;
+    discovered.kind = GameEventKind::XenocrystalDiscovered;
+    discovered.severity = GameEventSeverity::Information;
+    discovered.observedTurn = discovered.turn - 2;
+    auto transferred = *depleted;
+    transferred.id = 9'002;
+    transferred.kind = GameEventKind::XenocrystalAcquired;
+    transferred.severity = GameEventSeverity::Information;
+    transferred.star = 0;
+    transferred.planet = 0;
+    transferred.quantity = 8;
+    auto minerals = *depleted;
+    minerals.id = 9'003;
+    minerals.kind = GameEventKind::ProductionWaitingForMinerals;
+    minerals.productionKind = ProductionKind::ColonyShip;
+    auto yard = minerals;
+    yard.id = 9'004;
+    yard.kind = GameEventKind::ProductionWaitingForShipyard;
+
+    turn.state.planets.front().xenocrystal.surface = 0;
+    MainWindowTestAccess::load(w, std::move(turn.state));
+    MainWindowTestAccess::showReports(w, {*depleted, discovered, transferred, minerals, yard});
+    auto* list = w.findChild<QListWidget*>("turnMessagesList");
+    auto* reader = w.findChild<QTextBrowser*>("turnMessageBody");
+    assert(list && reader && list->count() == 5);
+    const auto select = [&](const QString& subject) {
+        const auto items = list->findItems(subject, Qt::MatchContains);
+        assert(items.size() == 1);
+        list->setCurrentItem(items.front());
+        return reader->toPlainText();
+    };
+    const auto name = QString::fromStdString(colony.name);
+    assert(select("xenocrystal deposit exhausted").contains(name + ": xenocrystal deposit exhausted; surface cache 24 units"));
+    const auto discovery = select("xenocrystal deposit discovered");
+    assert(discovery.contains("24 units remaining") && discovery.contains("received after 2 turns"));
+    assert(select("xenocrystals physically transferred").endsWith("  8 xenocrystals physically transferred"));
+    assert(select("waits for minerals").contains("is waiting for minerals"));
+    assert(select("waits for a shipyard").contains("requires an orbital shipyard"));
+}
+
 void cargo_and_system_gate_forecasts_ignore_unreceived_station_loss(MainWindow& w)
 {
     auto intact = resonance_network();
@@ -552,5 +614,6 @@ int main(int argc, char** argv)
     gate_dialog_requires_received_manifest_after_split(w);
     colony_mining_panel_uses_received_inputs(w);
     system_population_uses_one_received_baseline(w);
+    xenocrystal_reports_keep_their_own_details(w);
     std::cout << "Exotic material UI, frozen exports, saves and PBEM passed\n";
 }
