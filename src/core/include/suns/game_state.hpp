@@ -3,8 +3,10 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace suns {
@@ -1795,6 +1797,7 @@ struct FleetTelemetry {
     VisitorMission visitor;
     UnknownObjectId recoveryTarget{};
     FleetBattlePlan battlePlan;
+    std::uint64_t processedProgramSequence{};
 };
 
 struct GateEndpoint {
@@ -1823,6 +1826,13 @@ struct PendingFleetCommand {
     std::optional<OrbitalBaseCommand> orbitalBase;
     UnknownObjectId recoveryTarget{}; // Frozen with a RecoverSample task command at issue time.
     std::optional<MobileGateTransit> mobileGate;
+    std::uint64_t programSequence{};
+};
+
+struct SentFleetProgram {
+    std::uint64_t sequence{};
+    FleetRouteProgram route;
+    std::optional<FleetTask> task;
 };
 
 struct PendingFleetTelemetry {
@@ -1886,6 +1896,7 @@ struct Fleet {
     std::optional<MobileGateTransit> mobileGate;
     std::uint64_t waypointScanTurn{}; // Transient host state during turn resolution.
     FleetFlightSignature flightSignature; // Actual engine use during turn resolution.
+    std::uint64_t processedProgramSequence{};
 };
 
 struct Minefield {
@@ -2000,6 +2011,8 @@ struct GameState {
     std::uint32_t nextEmissionId{1};
     std::vector<EmissionPulse> emissions;
     bool slowResearch{};
+    // Sender-side knowledge, keyed by empire and stable fleet identity.
+    std::map<std::pair<PlayerId, FleetId>, SentFleetProgram> sentFleetPrograms;
 };
 
 struct GalaxyConfig {

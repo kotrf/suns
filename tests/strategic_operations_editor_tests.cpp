@@ -180,6 +180,9 @@ int main(int argc,char** argv)
 
     MainWindow window; window.installDeferredMapSelectionHandler(); attachRouteProgramDock(window);
     window.installUiPolish(); window.installFleetReadabilityPolish(); window.installPanelLayoutFixes();
+    MainWindowTestAccess::install(window,loaded); settle();
+    auto* workStatus = window.findChild<QLabel*>("routeWorkStatus");
+    assert(workStatus && !workStatus->isHidden() && workStatus->text()=="Active order · Field research");
     MainWindowTestAccess::install(window,make_demo_game()); window.installStrategicOperations(); window.show(); settle();
     assert(!window.findChild<QComboBox*>("strategicTaskCombo"));
     assert(!window.findChild<QPushButton*>("assignStrategicTask"));

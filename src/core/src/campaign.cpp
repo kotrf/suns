@@ -736,6 +736,11 @@ PlayerView make_player_view(const GameState& host, PlayerId playerId)
         state.wormholeTransits.push_back(known);
     }
     std::sort(state.fleets.begin(), state.fleets.end(), [](const auto& a, const auto& b) { return a.id < b.id; });
+    for (const auto& fleet : state.fleets) {
+        if (fleet.owner != playerId) continue;
+        const auto sent = host.sentFleetPrograms.find({playerId, fleet.id});
+        if (sent != host.sentFleetPrograms.end()) state.sentFleetPrograms.emplace(*sent);
+    }
     state.wormholeRules.spawnChancePerTurn = 0.0;
     // Anonymous hull evidence is built only from received/connected snapshots.
     for(const auto& observed:state.players.front().enemyContacts) if(!observed.lost && observed.quality!=ContactQuality::Probable) {

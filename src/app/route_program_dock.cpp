@@ -239,6 +239,19 @@ void attachRouteProgramDock(MainWindow& window)
     auto* routeLayout = new QVBoxLayout(routeGroup);
     routeLayout->setContentsMargins(6, 6, 6, 6);
     routeLayout->setSpacing(3);
+    auto* workStatus = new QLabel(routeGroup);
+    workStatus->setObjectName("routeWorkStatus");
+    workStatus->setTextFormat(Qt::PlainText);
+    workStatus->setWordWrap(true);
+    routeLayout->addWidget(workStatus);
+    const auto refreshWorkStatus = [&window, workStatus] {
+        const auto text = window.selectedFleetRouteWorkStatus();
+        if (workStatus->text() != text) workStatus->setText(text);
+        workStatus->setVisible(!text.isEmpty());
+    };
+    QObject::connect(&window, &MainWindow::routeProgramContextChanged, panel, refreshWorkStatus);
+    refreshWorkStatus();
+
     auto* routeTree = new QTreeWidget(routeGroup);
     routeTree->setObjectName("routeProgramQueue");
     routeTree->setColumnCount(5);
@@ -284,12 +297,6 @@ void attachRouteProgramDock(MainWindow& window)
     moveDownButton->setEnabled(false);
     removeButton->setEnabled(false);
     routeLayout->addLayout(routeButtons);
-    auto* routeLabel = new QLabel(routeGroup);
-    routeLabel->setWordWrap(true);
-    routeLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    // The route summary lists geometric travel time without simulating turns.
-    routeLabel->hide();
-    routeLayout->addWidget(routeLabel);
     auto* estimateButton = new QPushButton("Route estimate…", routeGroup);
     estimateButton->setObjectName("routeEstimateButton");
     routeLayout->addWidget(estimateButton);
@@ -387,6 +394,7 @@ void attachRouteProgramDock(MainWindow& window)
     const auto workTip = [&](FleetArrivalActionKind kind, const QString& text) {
         actionCombo->setItemData(actionCombo->findData(int(kind)), text, Qt::ToolTipRole);
     };
+    workTip(FleetArrivalActionKind::RemoteMining, "Extracted minerals go to the planet's surface stockpile.");
     workTip(FleetArrivalActionKind::LayMinefields, "Requires a mine layer. Lays at the final waypoint every year until stopped; the new field affects later movement years.");
     workTip(FleetArrivalActionKind::SweepMinefields, "Requires beams. Sweeps hostile fields within 10 ly of their boundary after movement; it does not protect the approach this year.");
     workTip(FleetArrivalActionKind::BombardColony, "Requires bombs and a known enemy colony. Starts after arrival/combat, repeats until stopped; friendly or empty worlds are never bombed.");
@@ -1050,7 +1058,7 @@ void attachRouteProgramDock(MainWindow& window)
     timer->setSingleShot(true);
     timer->setInterval(0);
     QObject::connect(timer, &QTimer::timeout, panel,
-        [&window, routeLabel, routeTree, moveUpButton, moveDownButton, removeButton,
+        [&window, routeTree, moveUpButton, moveDownButton, removeButton,
             warpSelector, appendButton, clearButton, repeatCheck,
             targetTypeCombo, targetFleetCombo,
             destinationCombo, refreshRouteTable, editor, newWaypointButton, coordinateTarget,
@@ -1095,7 +1103,6 @@ void attachRouteProgramDock(MainWindow& window)
             moveUpButton->setEnabled(selectedRow > 0);
             moveDownButton->setEnabled(selectedRow >= 0 && selectedRow + 1 < rowCount);
             removeButton->setEnabled(selectedRow >= 0);
-            routeLabel->setText(window.selectedFleetRouteProgramSummary());
             drawRouteOverlay(window, !editor->editingLeg && targetType == 3 ? *coordinateTarget : std::nullopt);
         });
     const auto scheduleRefresh = [timer] { timer->start(); };
@@ -1109,7 +1116,6 @@ void attachRouteProgramDock(MainWindow& window)
     QObject::connect(newWaypointButton, &QPushButton::clicked, timer, scheduleRefresh);
     timer->start();
 
-    routeLabel->setText(window.selectedFleetRouteProgramSummary());
     drawRouteOverlay(window);
 }
 

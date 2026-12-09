@@ -361,13 +361,8 @@ QString MainWindow::selectedFleetPanelSummary() const
         } else {
             lines << "<span style='color:#d7bf78'><b>Remote Mining assigned</b></span>";
         }
-    } else if (std::any_of(
-                   authoritativeFleet->pendingCommands.begin(),
-                   authoritativeFleet->pendingCommands.end(),
-                   [](const PendingFleetCommand& command) {
-                       return command.task == FleetTask::RemoteMining;
-                   })) {
-        lines << "<span style='color:#d7bf78'><b>Remote Mining command in flight</b></span>";
+    } else if (const auto* sent = unconfirmed_fleet_program(receivedPlayerState(), *fleet); sent && sent->task == FleetTask::RemoteMining) {
+        lines << "<span style='color:#d7bf78'><b>Remote Mining order sent</b></span>";
     }
 
     const auto sensor = fleet_sensor_range(state_, *fleet);

@@ -474,6 +474,7 @@ FleetTelemetry authoritative_snapshot(const GameState& state, const Fleet& fleet
     result.routeTemplate = fleet.routeTemplate;
     result.ships = fleet_ship_stacks(fleet);
     result.targetFleet = fleet.targetFleet;
+    result.processedProgramSequence = fleet.processedProgramSequence;
     return result;
 }
 
@@ -842,6 +843,13 @@ std::vector<Fleet> missing_fleet_contacts(const GameState& state, PlayerId playe
     return contacts;
 }
 
+const SentFleetProgram* unconfirmed_fleet_program(const GameState& state, const Fleet& reported)
+{
+    const auto sent = state.sentFleetPrograms.find({reported.owner, reported.id});
+    return sent != state.sentFleetPrograms.end() && sent->second.sequence > reported.telemetry.processedProgramSequence
+        ? &sent->second : nullptr;
+}
+
 Fleet fleet_player_view(const GameState& state, const Fleet& fleet)
 {
     for (const auto& transit : state.wormholeTransits) {
@@ -880,6 +888,7 @@ Fleet fleet_player_view(const GameState& state, const Fleet& fleet)
     view.repeatOrders = telemetry.repeatOrders;
     view.routeTemplate = telemetry.routeTemplate;
     view.targetFleet = telemetry.targetFleet;
+    view.processedProgramSequence = telemetry.processedProgramSequence;
     if (!telemetry.ships.empty()) { view.ships = telemetry.ships; view.design = view.ships.front().design; }
     view.orbitalShipyardBirth = false;
     view.pendingCommands.clear();
@@ -888,6 +897,21 @@ Fleet fleet_player_view(const GameState& state, const Fleet& fleet)
     view.telemetryInTransit.clear();
     return view;
 }
+
+namespace {
+
+std::uint64_t remember_sent_program(GameState& state, PlayerId owner, FleetId fleet,
+    const FleetRouteProgram& route, std::optional<FleetTask> task)
+{
+    if (!fleet || !find_player(state, owner)) return 0;
+    auto& sent = state.sentFleetPrograms[{owner, fleet}];
+    if (sent.sequence == std::numeric_limits<std::uint64_t>::max()) return 0;
+    sent.route = route;
+    sent.task = task;
+    return ++sent.sequence;
+}
+
+} // namespace
 
 bool submit_fleet_route_command(
     GameState& state,
@@ -899,16 +923,28 @@ bool submit_fleet_route_command(
     const std::vector<FleetWaypoint>& queuedWaypoints,
     bool repeatOrders,
     FleetId targetFleet,
-    bool clearRoute)
+    bool clearRoute,
+    bool recordSenderIntent)
 {
+    FleetRouteProgram program{
+        destination, warp, arrivalAction, queuedWaypoints, false, repeatOrders, targetFleet};
+    if (!route_tasks_valid(program)) return false;
+    std::uint64_t sequence{};
+    if (recordSenderIntent) {
+        auto sent = program;
+        sent.clearRoute = clearRoute;
+        sequence = remember_sent_program(state, player, fleetId, sent, {});
+    }
     const auto fleet = std::find_if(state.fleets.begin(), state.fleets.end(), [&](const Fleet& candidate) {
         return candidate.id == fleetId && candidate.owner == player;
     });
     if (fleet == state.fleets.end()) return false;
 
-    FleetRouteProgram program{
-        destination, warp, arrivalAction, queuedWaypoints, false, repeatOrders, targetFleet};
-    if (!route_tasks_valid(program) || !route_work_equipment_valid(state, *fleet, program)) return false;
+    // A rejection or immediate application is reported with the next manifest.
+    // A deferred command reports processing once its packet actually arrives.
+    const auto previous = fleet->processedProgramSequence;
+    fleet->processedProgramSequence = std::max(previous, sequence);
+    if (!route_work_equipment_valid(state, *fleet, program)) return false;
     const auto knownFleet = fleet_player_view(state, *fleet);
     const auto bindRecovery=[&](FleetArrivalAction& action,Position point) {
         if(action.kind!=FleetArrivalActionKind::RecoverSample)return true;
@@ -966,15 +1002,17 @@ bool submit_fleet_route_command(
     const auto delivery = state.turn + communication_delay_turns(state, player, fleet->position);
     const auto delay = delivery - state.turn;
     if (delay == 0) {
-        if (program.clearRoute) fleet->pendingCommands.clear();
+        if (program.clearRoute) cancel_pending_fleet_commands(*fleet);
         return apply_route_program(state, *fleet, program);
     }
 
+    fleet->processedProgramSequence = previous;
     fleet->pendingCommands.push_back(PendingFleetCommand{
         state.turn,
         state.turn + delay,
         std::move(program),
     });
+    fleet->pendingCommands.back().programSequence = sequence;
     return true;
 }
 
@@ -982,13 +1020,16 @@ bool submit_fleet_task_command(
     GameState& state,
     PlayerId player,
     FleetId fleetId,
-    FleetTask task, UnknownObjectId recoveryTarget)
+    FleetTask task, UnknownObjectId recoveryTarget, bool recordSenderIntent)
 {
+    if(recoveryTarget>0x7fffffffU || (task!=FleetTask::RecoverSample && recoveryTarget))return false;
+    const auto sequence = recordSenderIntent ? remember_sent_program(state, player, fleetId, {}, task) : 0;
     const auto fleet = std::find_if(state.fleets.begin(), state.fleets.end(), [&](const Fleet& candidate) {
         return candidate.id == fleetId && candidate.owner == player;
     });
     if (fleet == state.fleets.end()) return false;
-    if(recoveryTarget>0x7fffffffU || (task!=FleetTask::RecoverSample && recoveryTarget))return false;
+    const auto previous = fleet->processedProgramSequence;
+    fleet->processedProgramSequence = std::max(previous, sequence);
     if(task==FleetTask::RecoverSample) {
         const auto known=fleet_player_view(state,*fleet);
         if(!recoveryTarget)recoveryTarget=known.task==FleetTask::RecoverSample && known.recoveryTarget
@@ -1001,6 +1042,7 @@ bool submit_fleet_task_command(
     const auto delay = delivery - state.turn;
     if (delay == 0) return apply_task_program(state, *fleet, task, recoveryTarget);
 
+    fleet->processedProgramSequence = previous;
     fleet->pendingCommands.push_back(PendingFleetCommand{
         state.turn,
         state.turn + delay,
@@ -1008,6 +1050,7 @@ bool submit_fleet_task_command(
         task,
     });
     fleet->pendingCommands.back().recoveryTarget=recoveryTarget;
+    fleet->pendingCommands.back().programSequence = sequence;
     return true;
 }
 
@@ -1030,6 +1073,13 @@ bool submit_battle_plan_command(GameState& state, PlayerId player, FleetId id, F
         fleet->battlePlansInTransit.push_back({plan, state.turn + delay, sequence + 1});
     }
     return true;
+}
+
+void cancel_pending_fleet_commands(Fleet& fleet)
+{
+    for (const auto& pending : fleet.pendingCommands)
+        fleet.processedProgramSequence = std::max(fleet.processedProgramSequence, pending.programSequence);
+    fleet.pendingCommands.clear();
 }
 
 void deliver_due_fleet_commands(GameState& state)
@@ -1058,6 +1108,7 @@ void deliver_due_fleet_commands(GameState& state)
         for (const auto& pending : fleet.pendingCommands) {
             if (pending.deliveryTurn > state.turn) break;
             ++processed;
+            fleet.processedProgramSequence = std::max(fleet.processedProgramSequence, pending.programSequence);
             // Equal-year, equal-arrival packets retain stable issue order:
             // a later Resume/route in that batch must survive its earlier Stop.
             // Older/overtaken packets still cannot revive a stopped programme.
@@ -1090,7 +1141,9 @@ void deliver_due_fleet_commands(GameState& state)
         }
         fleet.pendingCommands.erase(fleet.pendingCommands.begin(), fleet.pendingCommands.begin() + processed);
         std::erase_if(fleet.pendingCommands, [&](const PendingFleetCommand& pending) {
-            return stoppedThrough && pending.issuedTurn <= *stoppedThrough;
+            if (!stoppedThrough || pending.issuedTurn > *stoppedThrough) return false;
+            fleet.processedProgramSequence = std::max(fleet.processedProgramSequence, pending.programSequence);
+            return true;
         });
     }
 }
