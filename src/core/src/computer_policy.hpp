@@ -16,6 +16,11 @@ void explain(std::string&, const std::string&);
 bool military_fleet(const GameState&, const Fleet&);
 bool hostile_intel(const PlayerView&);
 bool colony_threatened(const PlayerView&, Position);
+// A defensive beam must reach the initial one-unit gap and damage hulls.
+inline double defensive_beam_score(const ShipComponentSpec& beam)
+{
+    return beam.shieldOnly || !beam.weaponRange ? 0 : beam.weaponPower * (1 + 0.2 * beam.weaponRange);
+}
 std::optional<ShipDesign> guard_design(const GameState&, const Planet&);
 void plan_military(const PlayerView&, ComputerTurnPlan&, std::string&);
 void plan_battle_plans(const PlayerView&, PlayerOrders&);

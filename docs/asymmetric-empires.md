@@ -1,12 +1,8 @@
 # Orbital Civilization (#50): Alternate Reality-inspired design
 
-Status: selected direction, 7 November 2026. The user chose a station-dwelling
-civilization inspired by Stars! Alternate Reality. This replaces the earlier
-choice between Habitat Civilization and Remote Logistics Specialist. The reserved
-`HabitatCivilization` identity is the implementation candidate; it is not yet
-playable. The reviewed design was merged in
-[PR #282](https://github.com/kotrf/suns/pull/282); implementation proceeds in
-reviewable stages without enabling an incomplete race.
+Orbital Civilization is playable for human and computer empires. Its
+`HabitatCivilization` trait follows the station-dwelling design inspired by
+Stars! Alternate Reality, selected on 7 November 2026. [Design PR #282](https://github.com/kotrf/suns/pull/282)
 
 ## Implementation stage 1: station residents and cargo (merged #283)
 
@@ -930,3 +926,49 @@ The colony pays the actual hull and component costs through its production queue
 Coverage includes stale and undelivered threat reports, station support
 reserves, actual paid construction, confirmed and incoming defense assignments,
 reserve transfers and guard fire in open-space battles.
+
+## Paid weapon modernization and mining handoffs
+
+After startup, a delivered threat can direct research toward a substantially
+stronger beam that the race can unlock with Weapons alone. The policy considers
+unlock levels up to two above current Energy. A locked housing upgrade still
+has research priority.
+
+At a threatened colony, an available beam can replace an installed beam when
+the defensive score (power × (1 + 0.2 × range)) improves by at least 25%.
+The replacement preserves range and multi-target fire where present. A station
+refit preserves the other components and services and can share a paid housing
+upgrade. A guard refit preserves the hull and component placements, and uses
+the ordinary shipyard job to upgrade one ship. The planner keeps a refitting
+guard available at its current orbit until the job completes.
+
+Fresh colony queues, a working shipyard, mining and expansion priorities, and
+the life-support reserve apply to both upgrades. Stations pay their ordinary
+full refit cost. Guards pay for the installed parts and their installation,
+with the existing salvage credit for removed parts. A miner can leave a
+working orbit only when the remaining miners are confirmed working there and
+can meet its supply target. An incoming replacement counts toward the future
+allocation until it begins mining.
+
+### Campaign comparison
+
+Run `generate_campaign` with Tiny / Normal, the Terran preset for all three
+computer empires, and the Generalist, Stargate Specialist and Orbital
+Civilization traits. Rotate that order left by 0, 1 and 2 places for seeds 17,
+42 and 123 respectively. Advance each campaign with 120 ordinary controlled
+turns. The table gives final population in thousands and the first year the
+second orbital colony had normal support and a working miner.
+
+| Seed | Generalist | Stargate Specialist | Orbital population before → after | Supplied second orbit |
+| --- | ---: | ---: | ---: | ---: |
+| 17 | 3,695 | 2,459 | 185 → 185 | 70 |
+| 42 | 1,672 | 3,592 | 179 → 174 | 33 |
+| 123 | 2,201 | 1,600 | 191 → 191 | 30 |
+
+The orbital empire held two to three colonies in each run and finished with
+one armed fleet in seed 17. The fleet refit is exercised by the funded
+regression fixture. In seed 42 the confirmed handoff reduced homeworld years
+below normal support from two to zero. The second orbit spent 39 years below
+normal support, up from 26. The samples show a substantial gap in expansion
+and population for the orbital computer. Wider balance tuning and additional
+trait designs remain open under [#50](https://github.com/kotrf/suns/issues/50).

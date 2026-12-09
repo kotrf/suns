@@ -2,6 +2,7 @@
 #include "suns/native_orbital_support.hpp"
 #include "suns/production.hpp"
 #include "suns/combat.hpp"
+#include "suns/ship_refit.hpp"
 #include <cmath>
 #include <iostream>
 using namespace suns;
@@ -203,6 +204,59 @@ void last_years_miner_assignment_survives_delayed_telemetry()
     received.minerals.ironium+=1;received.minerals.boranium+=1;received.minerals.germanium+=1;
     assert(test::native_station_order(plan_computer_turn(view),home));
 }
+void travelling_replacement_cannot_release_working_miner()
+{
+    auto state = test::native_orbital_defense_fixture(25'000);
+    const auto& home = test::native_defense_home(state);
+    const auto position = find_star(state, home.star)->position;
+    auto& neighbor = *std::find_if(state.planets.begin(), state.planets.end(), [](const auto& p) { return !p.owner; });
+    auto& star = *std::find_if(state.stars.begin(), state.stars.end(), [&](const auto& s) { return s.id == neighbor.star; });
+    star.position = {position.x + 30, position.y};
+    star.stellarClass = StarClass::Orange;
+    star.variability = {};
+    neighbor.owner = 1;
+    const auto station = state.nextOrbitalStationId;
+    assert(complete_station_construction(state, neighbor, {station_loadout(*native_orbital_station(state, home)), 0}));
+    neighbor.nativeOrbit = home.nativeOrbit;
+    neighbor.nativeOrbit.station = station;
+    neighbor.minerals = home.minerals;
+    neighbor.observedConcentration = home.observedConcentration;
+    set_survey_level(state, 1, neighbor.star, SurveyLevel::DeepSurvey, state.turn);
+
+    auto& working = state.fleets.front();
+    working.ships.front().count = 1;
+    working.fuel = fleet_fuel_capacity(state, working);
+    working.telemetry = {};
+    working.telemetry = confirmed_fleet_telemetry(state, working);
+    const auto workingId = working.id;
+    auto incoming = working;
+    incoming.id = state.nextFleetId++;
+    incoming.position.y += 30;
+    incoming.destination = position;
+    incoming.task = FleetTask::None;
+    incoming.telemetry = {};
+    incoming.telemetry = confirmed_fleet_telemetry(state, incoming);
+    state.fleets.push_back(incoming);
+    auto& computer = state.players.front().computer;
+    computer.initialized = true;
+    computer.decisions = {{state.turn - 1, 1, "Assign replacement miner"}};
+    computer.fleetGoals = {{incoming.id, ComputerFleetGoalKind::Resupply, home.star, state.turn - 1, state.turn + 2}};
+    const auto sends_miner = [&](const ComputerTurnPlan& plan) {
+        return std::any_of(plan.orders.orders.begin(), plan.orders.orders.end(), [&](const auto& order) {
+            const auto* route = std::get_if<MoveFleetOrder>(&order);
+            return route && route->fleet == workingId && same_position(route->destination, star.position);
+        });
+    };
+    assert(!sends_miner(plan_computer_turn(make_player_view(state, 1))));
+    incoming.position = position;
+    incoming.destination.reset();
+    incoming.task = FleetTask::RemoteMining;
+    incoming.telemetry = {};
+    incoming.telemetry = confirmed_fleet_telemetry(state, incoming);
+    state.fleets.back() = incoming;
+    assert(sends_miner(plan_computer_turn(make_player_view(state, 1))));
+}
+
 void station_budget_covers_finite_emergency_kit_replenishment()
 {
     auto state=test::native_orbital_defense_fixture(500'000);auto& p=test::native_defense_home(state);const auto home=p.id;
@@ -311,6 +365,264 @@ const QueueShipDesignOrder* ship_order(const ComputerTurnPlan& plan, PlanetId co
     for (const auto& order : plan.orders.orders)
         if (const auto* ship = std::get_if<QueueShipDesignOrder>(&order); ship && ship->colony == colony) return ship;
     return nullptr;
+}
+
+FleetId add_guard(GameState& state, ShipDesignId design, Position position, std::uint32_t count = 1)
+{
+    Fleet guard;
+    guard.id = state.nextFleetId++;
+    guard.owner = 1;
+    guard.design = design;
+    guard.ships = {{design, count}};
+    guard.name = find_ship_design(state, design)->name;
+    guard.position = position;
+    guard.fuel = fleet_fuel_capacity(state, guard);
+    guard.telemetry = confirmed_fleet_telemetry(state, guard);
+    state.fleets.push_back(guard);
+    return guard.id;
+}
+
+void paid_station_weapon_upgrade_preserves_existing_station()
+{
+    auto state = native_guard_fixture();
+    auto& colony = test::native_defense_home(state);
+    const auto colonyId = colony.id;
+    const auto stationId = colony.nativeOrbit.station;
+    auto fit = station_loadout(*native_orbital_station(state, colony));
+    std::replace(fit.components.begin(), fit.components.end(), ShipComponentType::Laser, ShipComponentType::XRayLaser);
+    fit.components.push_back(ShipComponentType::CowHideShield);
+    assert(complete_station_construction(state, colony, {fit, stationId}));
+    set_survey_level(state, 1, colony.star, SurveyLevel::DeepSurvey, state.turn);
+    ShipDesign guard{state.nextShipDesignId++, 1, "Home guard", ShipHullType::Frigate,
+        {ShipComponentType::QuickJump5, ShipComponentType::XRayLaser}};
+    state.shipDesigns.push_back(guard);
+    add_guard(state, guard.id, find_star(state, colony.star)->position);
+
+    const auto plan = [&] { return plan_computer_turn(make_player_view(state, 1)); };
+    auto& weapons = state.players.front().technology.levels[std::size_t(ResearchField::Weapons)];
+    auto contact = nearby_contact(state);
+    ++contact.deliveryTurn;
+    state.players.front().pendingEnemyContacts = {contact};
+    assert(!test::native_station_order(plan(), colonyId));
+
+    state.players.front().enemyContacts = {nearby_contact(state)};
+    weapons = 3;
+    const auto researching = plan();
+    assert(!test::native_station_order(researching, colonyId));
+    assert(researching.nextState.researchGoal && researching.nextState.researchGoal->field == ResearchField::Weapons);
+    weapons = 7; // The higher-rated Blackjack cannot reach the initial gap.
+    const auto funded = plan();
+    const auto* order = test::native_station_order(funded, colonyId);
+    assert(order && order->construction.refitStation == stationId);
+    auto expected = fit;
+    std::replace(expected.components.begin(), expected.components.end(),
+        ShipComponentType::XRayLaser, ShipComponentType::YakimoraLightPhaser);
+    assert(order->construction.loadout == expected);
+    const auto cost = station_mineral_cost(expected);
+    const auto stock = colony.minerals;
+    const auto bill = native_orbital_support_quote(state, colony).mineralUnitsPaid;
+    colony.minerals = {cost.ironium + bill, cost.boranium + bill, cost.germanium + bill};
+    set_survey_level(state, 1, colony.star, SurveyLevel::DeepSurvey, state.turn);
+    assert(!test::native_station_order(plan(), colonyId));
+    colony.minerals = stock;
+    set_survey_level(state, 1, colony.star, SurveyLevel::DeepSurvey, state.turn);
+
+    auto control = state;
+    auto controlOrders = funded.orders;
+    std::erase_if(controlOrders.orders, [](const auto& order) { return std::holds_alternative<QueueStationOrder>(order); });
+    for (unsigned year = 0; year < 10; ++year) {
+        state = TurnProcessor{}.process(state, year ? std::vector<PlayerOrders>{} : std::vector{funded.orders});
+        control = TurnProcessor{}.process(control, year ? std::vector<PlayerOrders>{} : std::vector{controlOrders});
+        const auto& after = *find_planet(state, colonyId);
+        const auto& withoutRefit = *find_planet(control, colonyId);
+        const auto* station = native_orbital_station(state, after);
+        assert(station && station->id == stationId);
+        assert(after.nativeOrbit.population == withoutRefit.nativeOrbit.population);
+        if (station_loadout(*station) != expected) continue;
+        assert(std::abs(withoutRefit.minerals.ironium - after.minerals.ironium - cost.ironium) < 1e-6);
+        assert(std::abs(withoutRefit.minerals.boranium - after.minerals.boranium - cost.boranium) < 1e-6);
+        assert(std::abs(withoutRefit.minerals.germanium - after.minerals.germanium - cost.germanium) < 1e-6);
+        return;
+    }
+    assert(false);
+}
+
+void station_refit_can_replace_one_gun_with_a_limited_budget()
+{
+    auto state = native_guard_fixture();
+    auto& colony = test::native_defense_home(state);
+    const auto colonyId = colony.id;
+    const auto stationId = colony.nativeOrbit.station;
+    auto fit = station_loadout(*native_orbital_station(state, colony));
+    std::replace(fit.components.begin(), fit.components.end(), ShipComponentType::Laser, ShipComponentType::XRayLaser);
+    fit.components.push_back(ShipComponentType::XRayLaser);
+    assert(complete_station_construction(state, colony, {fit, stationId}));
+    colony.minerals.boranium = 35;
+    set_survey_level(state, 1, colony.star, SurveyLevel::DeepSurvey, state.turn);
+    state.players.front().enemyContacts = {nearby_contact(state)};
+    ShipDesign guard{state.nextShipDesignId++, 1, "Home guard", ShipHullType::Frigate,
+        {ShipComponentType::QuickJump5, ShipComponentType::YakimoraLightPhaser}};
+    state.shipDesigns.push_back(guard);
+    add_guard(state, guard.id, find_star(state, colony.star)->position);
+
+    const auto plan = plan_computer_turn(make_player_view(state, 1));
+    const auto* order = test::native_station_order(plan, colonyId);
+    assert(order && order->construction.refitStation == stationId);
+    auto expected = fit;
+    *std::find(expected.components.begin(), expected.components.end(), ShipComponentType::XRayLaser)
+        = ShipComponentType::YakimoraLightPhaser;
+    assert(order->construction.loadout == expected);
+
+    auto next = TurnProcessor{}.process(state, {plan.orders});
+    for (unsigned year = 0; year < 10; ++year) {
+        const auto& after = *find_planet(next, colonyId);
+        const auto* station = native_orbital_station(next, after);
+        assert(station && station->id == stationId);
+        assert(after.nativeOrbit.service == HabitatService::Normal && after.nativeOrbit.population >= colony.nativeOrbit.population);
+        if (station_loadout(*station) == expected) return;
+        next = TurnProcessor{}.process(next, {});
+    }
+    assert(false);
+}
+
+void paid_guard_weapon_upgrade_preserves_slots_and_other_ships()
+{
+    auto state = native_guard_fixture();
+    auto& colony = test::native_defense_home(state);
+    const auto colonyId = colony.id;
+    const auto star = colony.star;
+    auto& player = state.players.front();
+    player.technology.levels[std::size_t(ResearchField::Weapons)] = 10;
+    player.enemyContacts = {nearby_contact(state)};
+    auto fit = station_loadout(*native_orbital_station(state, colony));
+    std::replace(fit.components.begin(), fit.components.end(), ShipComponentType::Laser, ShipComponentType::ColloidalPhaser);
+    assert(complete_station_construction(state, colony, {fit, colony.nativeOrbit.station}));
+    colony.nativeOrbit.population = 1'000;
+    set_survey_level(state, 1, star, SurveyLevel::DeepSurvey, state.turn);
+    ShipDesign original{state.nextShipDesignId++, 1, "Two old guards", ShipHullType::Frigate,
+        {ShipComponentType::QuickJump5, ShipComponentType::RhinoScanner,
+            ShipComponentType::Laser, ShipComponentType::Laser, ShipComponentType::CowHideShield}};
+    normalize_ship_design_placement(original);
+    assert(ship_design_valid(original));
+    state.shipDesigns.push_back(original);
+    const auto position = find_star(state, star)->position;
+    const auto fleetId = add_guard(state, original.id, position, 2);
+    player.computer.initialized = true;
+    player.computer.decisions = {{state.turn - 1, 1, "Assign orbital guard"}};
+    player.computer.fleetGoals = {{fleetId, ComputerFleetGoalKind::Defend, star, state.turn - 1, state.turn + 10}};
+    const auto plan = [&] { return plan_computer_turn(make_player_view(state, 1)); };
+    const auto refit_order = [](const ComputerTurnPlan& plan) -> const RefitShipOrder* {
+        for (const auto& order : plan.orders.orders)
+            if (const auto* refit = std::get_if<RefitShipOrder>(&order)) return refit;
+        return nullptr;
+    };
+    const auto funded = plan();
+    const auto* order = refit_order(funded);
+    assert(order && order->colony == colonyId && order->fleet == fleetId && order->source == original.id);
+    assert(!order->target && !order->pendingTargetName.empty());
+    const auto blueprint = std::find_if(funded.orders.orders.begin(), funded.orders.orders.end(), [&](const auto& orderValue) {
+        const auto* create = std::get_if<CreateShipDesignOrder>(&orderValue);
+        return create && create->name == order->pendingTargetName;
+    });
+    assert(blueprint != funded.orders.orders.end());
+    const auto& create = std::get<CreateShipDesignOrder>(*blueprint);
+    const ShipDesign upgraded{state.nextShipDesignId, 1, create.name, create.hull, create.components, create.placements};
+    const auto price = ship_refit_quote(original, upgraded);
+    assert(price && price->removed == std::vector(2, ShipComponentType::Laser)
+        && price->installed == std::vector(2, ShipComponentType::ColloidalPhaser));
+    auto placements = original.placements;
+    for (auto& placement : placements) if (placement.component == ShipComponentType::Laser)
+        placement.component = ShipComponentType::ColloidalPhaser;
+    assert(upgraded.placements == placements);
+    const auto stock = colony.minerals;
+    const auto bill = double(native_orbital_support_quote(state, colony).mineralUnitsPaid);
+    colony.minerals = {bill, bill, bill};
+    set_survey_level(state, 1, star, SurveyLevel::DeepSurvey, state.turn);
+    const auto unaffordable = plan();
+    assert(!refit_order(unaffordable));
+    assert(std::none_of(unaffordable.orders.orders.begin(), unaffordable.orders.orders.end(),
+        [](const auto& order) { return std::holds_alternative<CreateShipDesignOrder>(order); }));
+    colony.minerals = stock;
+    set_survey_level(state, 1, star, SurveyLevel::DeepSurvey, state.turn);
+
+    auto control = state;
+    auto controlOrders = funded.orders;
+    std::erase_if(controlOrders.orders, [](const auto& order) { return std::holds_alternative<RefitShipOrder>(order); });
+    bool paid = false, queued = false;
+    for (unsigned year = 0; year < 10 && !paid; ++year) {
+        state = TurnProcessor{}.process(state, year ? std::vector<PlayerOrders>{} : std::vector{funded.orders});
+        control = TurnProcessor{}.process(control, year ? std::vector<PlayerOrders>{} : std::vector{controlOrders});
+        const auto& after = *find_planet(state, colonyId);
+        const auto fleet = std::find_if(state.fleets.begin(), state.fleets.end(), [&](const auto& f) { return f.id == fleetId; });
+        assert(fleet != state.fleets.end() && fleet_ship_count(*fleet) == 2 && same_position(fleet->position, position));
+        paid = fleet_ship_count(*fleet, upgraded.id) == 1;
+        if (!paid) {
+            assert(fleets_under_refit(state).contains(fleetId) && !refit_order(plan()));
+            queued = true;
+            continue;
+        }
+        assert(fleet_ship_count(*fleet, original.id) == 1);
+        const auto& withoutRefit = *find_planet(control, colonyId);
+        assert(std::abs(withoutRefit.minerals.ironium - after.minerals.ironium - price->netMinerals.ironium) < 1e-6);
+        assert(std::abs(withoutRefit.minerals.boranium - after.minerals.boranium - price->netMinerals.boranium) < 1e-6);
+        assert(std::abs(withoutRefit.minerals.germanium - after.minerals.germanium - price->netMinerals.germanium) < 1e-6);
+    }
+    assert(queued && paid);
+    state.players.front().enemyContacts = {nearby_contact(state)};
+    set_survey_level(state, 1, star, SurveyLevel::DeepSurvey, state.turn);
+    const auto followUp = plan();
+    const auto* reuse = refit_order(followUp);
+    assert(reuse && reuse->target == upgraded.id && reuse->pendingTargetName.empty());
+}
+
+void guard_refit_uses_an_affordable_beam()
+{
+    auto state = native_guard_fixture();
+    auto& colony = test::native_defense_home(state);
+    const auto colonyId = colony.id;
+    auto& player = state.players.front();
+    auto& weapons = player.technology.levels[std::size_t(ResearchField::Weapons)];
+    weapons = 10;
+    player.enemyContacts = {nearby_contact(state)};
+    auto fit = station_loadout(*native_orbital_station(state, colony));
+    std::replace(fit.components.begin(), fit.components.end(), ShipComponentType::Laser, ShipComponentType::ColloidalPhaser);
+    assert(complete_station_construction(state, colony, {fit, colony.nativeOrbit.station}));
+    colony.nativeOrbit.population = 1'000;
+    colony.minerals.boranium = 13;
+    set_survey_level(state, 1, colony.star, SurveyLevel::DeepSurvey, state.turn);
+
+    ShipDesign original{state.nextShipDesignId++, 1, "Frigate guard", ShipHullType::Frigate,
+        {ShipComponentType::QuickJump5, ShipComponentType::Laser}};
+    normalize_ship_design_placement(original);
+    state.shipDesigns.push_back(original);
+    const auto guardId = add_guard(state, original.id, find_star(state, colony.star)->position);
+
+    for (const auto level : {6, 10}) {
+        weapons = level;
+        const auto plan = plan_computer_turn(make_player_view(state, 1));
+        const auto job = std::find_if(plan.orders.orders.begin(), plan.orders.orders.end(), [&](const auto& order) {
+            const auto* refit = std::get_if<RefitShipOrder>(&order);
+            return refit && refit->colony == colonyId && refit->fleet == guardId && refit->source == original.id;
+        });
+        assert(job != plan.orders.orders.end());
+        auto next = TurnProcessor{}.process(state, {plan.orders});
+        bool finished = false;
+        for (unsigned year = 0; year < 20; ++year) {
+            assert(find_planet(next, colonyId)->nativeOrbit.service == HabitatService::Normal);
+            const auto guard = std::find_if(next.fleets.begin(), next.fleets.end(),
+                [&](const auto& fleet) { return fleet.id == guardId; });
+            assert(guard != next.fleets.end());
+            if (fleet_ship_count(*guard, original.id) == 0) {
+                const auto* upgraded = fleet_design(next, *guard);
+                assert(upgraded && upgraded->components.back() != ShipComponentType::ColloidalPhaser);
+                if (level == 6) assert(upgraded->components.back() == ShipComponentType::YakimoraLightPhaser);
+                finished = true;
+                break;
+            }
+            next = TurnProcessor{}.process(next, {});
+        }
+        assert(finished);
+    }
 }
 
 void guard_requires_delivered_threat_and_survival_budget()
@@ -465,7 +777,7 @@ void reserve_guards_cover_neighboring_orbits()
 {
     auto state = native_guard_fixture();
     state.players.front().enemyContacts = {nearby_contact(state)};
-    const auto& home = test::native_defense_home(state);
+    auto& home = test::native_defense_home(state);
     const auto homePosition = find_star(state, home.star)->position;
     auto& neighbor = *std::find_if(state.planets.begin(), state.planets.end(), [](const auto& colony) { return !colony.owner; });
     auto& star = *std::find_if(state.stars.begin(), state.stars.end(), [&](const auto& candidate) { return candidate.id == neighbor.star; });
@@ -493,20 +805,8 @@ void reserve_guards_cover_neighboring_orbits()
     normalize_ship_design_placement(design);
     assert(ship_design_valid(design));
     state.shipDesigns.push_back(design);
-    Fleet guard;
-    guard.owner = 1;
-    guard.design = design.id;
-    guard.ships = {{design.id, 1}};
-    guard.name = design.name;
-    guard.position = homePosition;
-    guard.fuel = fleet_fuel_capacity(state, guard);
-    const auto firstGuard = state.nextFleetId;
-    for (unsigned i = 0; i < 2; ++i) {
-        guard.id = state.nextFleetId++;
-        guard.telemetry = {};
-        guard.telemetry = confirmed_fleet_telemetry(state, guard);
-        state.fleets.push_back(guard);
-    }
+    const auto firstGuard = add_guard(state, design.id, homePosition);
+    add_guard(state, design.id, homePosition);
 
     // Give the later FleetId the acknowledged defense goal in the second case.
     // The earlier reserve should be available even when sorted before that defender.
@@ -543,6 +843,42 @@ void reserve_guards_cover_neighboring_orbits()
         const auto* route = std::get_if<MoveFleetOrder>(&order);
         return route && route->fleet == firstGuard;
     }));
+
+    incoming.position = homePosition;
+    incoming.destination.reset();
+    incoming.telemetry = {};
+    incoming.telemetry = confirmed_fleet_telemetry(state, incoming);
+    auto upgraded = design;
+    upgraded.id = state.nextShipDesignId++;
+    upgraded.name = "Modern orbit guard";
+    upgraded.components.back() = ShipComponentType::YakimoraLightPhaser;
+    upgraded.placements.clear();
+    normalize_ship_design_placement(upgraded);
+    state.shipDesigns.push_back(upgraded);
+    assert(queue_ship_refit(state, 1, {home.id, firstGuard, design.id, upgraded.id}));
+    set_survey_level(state, 1, home.star, SurveyLevel::DeepSurvey, state.turn);
+    const auto duringRefit = plan_computer_turn(make_player_view(state, 1));
+    assert(ship_order(duringRefit, neighbor.id));
+    assert(std::none_of(duringRefit.orders.orders.begin(), duringRefit.orders.orders.end(), [&](const auto& order) {
+        const auto* route = std::get_if<MoveFleetOrder>(&order);
+        return route && route->fleet == firstGuard;
+    }));
+
+    computer.fleetGoals.clear();
+    neighbor.minerals.boranium = 0;
+    set_survey_level(state, 1, neighbor.star, SurveyLevel::DeepSurvey, state.turn);
+    auto& refit = *home.productionQueue.front().refit;
+    for (const auto refitting : {firstGuard, firstGuard + 1}) {
+        refit.fleet = refitting;
+        set_survey_level(state, 1, home.star, SurveyLevel::DeepSurvey, state.turn);
+        const auto result = resolve_controlled_campaign_turn(state, {});
+        for (const auto fleetId : {firstGuard, firstGuard + 1}) {
+            const auto ship = std::find_if(result.state.fleets.begin(), result.state.fleets.end(),
+                [&](const auto& fleet) { return fleet.id == fleetId; });
+            assert(ship != result.state.fleets.end());
+            assert(same_position(ship->position, fleetId == refitting ? homePosition : neighborPosition));
+        }
+    }
 }
 }
 int main()
@@ -555,9 +891,14 @@ int main()
     received_evidence_and_storage_order_are_deterministic();
     departing_miners_do_not_fund_a_station_project();
     last_years_miner_assignment_survives_delayed_telemetry();
+    travelling_replacement_cannot_release_working_miner();
     station_budget_covers_finite_emergency_kit_replenishment();
     paid_station_weapons_can_engage_the_initial_attack_range();
     guard_requires_delivered_threat_and_survival_budget();
+    paid_station_weapon_upgrade_preserves_existing_station();
+    station_refit_can_replace_one_gun_with_a_limited_budget();
+    paid_guard_weapon_upgrade_preserves_slots_and_other_ships();
+    guard_refit_uses_an_affordable_beam();
     reserve_guards_cover_neighboring_orbits();
     paid_guard_build_dispatch_and_battle(6);
     paid_guard_build_dispatch_and_battle(7);
