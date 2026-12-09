@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <random>
@@ -556,29 +557,48 @@ std::vector<ShipComponentPlacement> autoplace_ship_components(
     ShipHullType hullType, const std::vector<ShipComponentType>& components)
 {
     const auto hull = hull_spec(hullType);
-    std::vector<ShipComponentPlacement> placements;
-    placements.reserve(components.size());
-    for (const auto component : components) {
-        const ShipSlotSpec* best = nullptr;
-        for (const auto& candidate : hull.fittingSlots) {
-            if (!ship_slot_accepts(candidate, component)) continue;
-            bool occupied = false, conflictingBank = false;
-            for (const auto& placed : placements) {
-                occupied |= placed.slot == candidate.id;
-                if (!candidate.bank) continue;
-                const auto other = std::find_if(hull.fittingSlots.begin(), hull.fittingSlots.end(), [&](const auto& s) {
-                    return s.id == placed.slot;
-                });
-                conflictingBank |= other != hull.fittingSlots.end() && other->bank == candidate.bank
-                    && placed.component != component;
+    if (components.size() > hull.fittingSlots.size()) return {};
+    std::vector<const ShipSlotSpec*> slots;
+    slots.reserve(hull.fittingSlots.size());
+    for (const auto& slot : hull.fittingSlots) slots.push_back(&slot);
+    // Prefer dedicated cells and keep catalog order among equally flexible ones.
+    std::stable_sort(slots.begin(), slots.end(), [](const auto* a, const auto* b) {
+        return std::popcount(a->allowedEquipment) < std::popcount(b->allowedEquipment);
+    });
+    const auto empty = components.size();
+    std::vector<std::size_t> fitted(slots.size(), empty);
+    std::vector<bool> tried(slots.size());
+    const auto place = [&](const auto& place_in_slot, std::size_t component) -> bool {
+        for (std::size_t slot = 0; slot < slots.size(); ++slot) {
+            if (fitted[slot] == empty && ship_slot_accepts(*slots[slot], components[component])) {
+                fitted[slot] = component;
+                return true;
             }
-            if (occupied || conflictingBank) continue;
-            // Reserve broad-purpose banks for equipment without a dedicated slot.
-            const auto width = [](std::uint16_t mask) { int bits = 0; for (; mask; mask >>= 1) bits += mask & 1; return bits; };
-            if (!best || width(candidate.allowedEquipment) < width(best->allowedEquipment)) best = &candidate;
         }
-        if (!best) return {};
-        placements.push_back({best->id, component});
+        // Overlapping cell categories can leave a valid fit blocked by an
+        // earlier choice. Relocate it only when no compatible cell is free.
+        for (std::size_t slot = 0; slot < slots.size(); ++slot) {
+            if (tried[slot] || !ship_slot_accepts(*slots[slot], components[component])) continue;
+            tried[slot] = true;
+            if (place_in_slot(place_in_slot, fitted[slot])) {
+                fitted[slot] = component;
+                return true;
+            }
+        }
+        return false;
+    };
+    std::optional<ShipComponentType> engine;
+    for (std::size_t component = 0; component < components.size(); ++component) {
+        if (ship_component_slot_category(components[component]) == ShipSlotCategory::Engine) {
+            if (engine && *engine != components[component]) return {};
+            engine = components[component];
+        }
+        std::fill(tried.begin(), tried.end(), false);
+        if (!place(place, component)) return {};
+    }
+    std::vector<ShipComponentPlacement> placements(components.size());
+    for (std::size_t slot = 0; slot < slots.size(); ++slot) {
+        if (fitted[slot] != empty) placements[fitted[slot]] = {slots[slot]->id, components[fitted[slot]]};
     }
     return placements;
 }
@@ -718,18 +738,6 @@ std::string ship_design_validation_error(const ShipDesign& design)
             return "A component is placed in an incompatible hull slot.";
         }
         occupiedSlots.push_back(placement.slot);
-    }
-    for (const auto& slot : hull.fittingSlots) {
-        if (!slot.bank) continue;
-        std::optional<ShipComponentType> bankComponent;
-        for (const auto& cell : hull.fittingSlots) {
-            if (cell.bank != slot.bank) continue;
-            const auto placed = std::find_if(resolved.begin(), resolved.end(), [&](const auto& p) { return p.slot == cell.id; });
-            if (placed == resolved.end()) continue;
-            if (bankComponent && *bankComponent != placed->component)
-                return "Every component in an equipment bank must be the same model.";
-            bankComponent = placed->component;
-        }
     }
     return {};
 }

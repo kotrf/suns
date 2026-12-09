@@ -84,7 +84,7 @@ void verify_unlocks_and_trait_gates()
     assert(ship_hull_available_to_player(state, 1, ShipHullType::MiniMorph));
 }
 
-void verify_slot_types_and_homogeneous_banks()
+void verify_slot_types_and_mixed_equipment_banks()
 {
     ShipDesign colony{40, 1, "Colonizer", ShipHullType::ColonyShip,
         {ShipComponentType::QuickJump5, ShipComponentType::ColonyModule}};
@@ -104,7 +104,13 @@ void verify_slot_types_and_homogeneous_banks()
     assert(frigate.placements[1].slot == 200); // Dedicated scanner, leaving general bank for tank.
     frigate.components.push_back(ShipComponentType::CompactLongRangeScanner);
     frigate.placements.push_back({201, ShipComponentType::CompactLongRangeScanner});
-    assert(ship_design_validation_error(frigate) == "Every component in an equipment bank must be the same model.");
+    frigate.components.push_back(ShipComponentType::CargoPod);
+    frigate.placements.push_back({203, ShipComponentType::CargoPod});
+    assert(ship_design_valid(frigate));
+    auto automatic = frigate;
+    automatic.placements.clear();
+    normalize_ship_design_placement(automatic);
+    assert(automatic.placements == frigate.placements);
     const auto hull = hull_spec(ShipHullType::SmallFreighter);
     assert(!ship_slot_accepts(hull.fittingSlots.back(), ShipComponentType::CargoPod)); // Shield/armor only.
     ShipDesign miner{42, 1, "Miner", ShipHullType::MidgetMiner,
@@ -115,6 +121,20 @@ void verify_slot_types_and_homogeneous_banks()
     ShipDesign freighter{43, 1, "Freighter", ShipHullType::SmallFreighter, {ShipComponentType::QuickJump5}};
     const auto cost = ship_design_mineral_cost(freighter);
     assert(cost.ironium == 15 && cost.boranium == 0 && cost.germanium == 18);
+}
+
+void verify_automatic_fit_can_reopen_a_compatible_cell()
+{
+    // Fitting the shield next to the first armor plate initially pushes the
+    // second plate into General. Both General cells are needed for mine layers.
+    ShipDesign cruiser{45, 1, "Cruiser refit", ShipHullType::Cruiser,
+        {ShipComponentType::QuickJump5, ShipComponentType::QuickJump5,
+            ShipComponentType::Tritanium, ShipComponentType::MoleSkinShield,
+            ShipComponentType::Tritanium, ShipComponentType::MineDispenser50, ShipComponentType::MineDispenser50}};
+    normalize_ship_design_placement(cruiser);
+    assert(ship_design_valid(cruiser) && cruiser.placements.size() == cruiser.components.size());
+    assert(cruiser.placements[3].slot == 200);
+    assert(cruiser.placements == autoplace_ship_components(cruiser.hull, cruiser.components));
 }
 
 void verify_host_rejects_locked_hull()
@@ -181,7 +201,8 @@ int main()
 {
     verify_catalog_and_starter_designs();
     verify_unlocks_and_trait_gates();
-    verify_slot_types_and_homogeneous_banks();
+    verify_slot_types_and_mixed_equipment_banks();
+    verify_automatic_fit_can_reopen_a_compatible_cell();
     verify_host_rejects_locked_hull();
     verify_tanker_generation_and_fleet_support();
     verify_reference_miner_surface_extraction();

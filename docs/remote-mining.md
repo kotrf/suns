@@ -11,9 +11,8 @@ Mining grants access to the Midget Miner hull and Robo-Midget Miner at level 0,
 and later to the lighter Robo-Ultra-Miner. The existing Basic Remote Mining trait
 blocks the reference mining hulls; its component restrictions are also enforced.
 
-Mining equipment fits dedicated `Mining` cells. Scout, freighter and ordinary
-general-purpose banks do not accept it. Every equipment bank contains one model,
-while separate mining banks may carry different robots.
+Mining equipment fits dedicated `Mining` cells. A mining bank can carry a
+different robot model in each of its cells.
 
 Reference robots weigh 80 or 240 kt. Their mass affects fuel and travel just like
 other equipment, so a conventional-engine miner may need an accompanying tanker

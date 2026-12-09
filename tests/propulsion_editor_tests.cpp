@@ -291,6 +291,8 @@ int main(int argc, char** argv)
     QDropEvent bankDrop(QPointF(bank->rect().center()), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
     QApplication::sendEvent(bank, &bankDrop);
     assert(bankDrop.isAccepted());
+    const auto engineDraft = heavyDesigner.draft();
+    assert(std::count(engineDraft.components.begin(), engineDraft.components.end(), ShipComponentType::GalaxyScoop) == 3);
     preview = heavyDesigner.findChild<QLabel*>("shipDesignPreview");
     assert(preview && preview->text().contains("collects 3 mg/ly"));
 
@@ -304,9 +306,10 @@ int main(int argc, char** argv)
         assert(cell);
         QMimeData payload;
         payload.setData("application/x-suns-ship-component", QByteArray::number(int(component)) + ":" + QByteArray::number(source));
-        QDragEnterEvent enter(cell->rect().center(), Qt::CopyAction, &payload, Qt::LeftButton, Qt::NoModifier);
+        const auto action = source ? Qt::MoveAction : Qt::CopyAction;
+        QDragEnterEvent enter(cell->rect().center(), action, &payload, Qt::LeftButton, Qt::NoModifier);
         QApplication::sendEvent(cell, &enter);
-        QDropEvent drop(QPointF(cell->rect().center()), Qt::CopyAction, &payload, Qt::LeftButton, Qt::NoModifier);
+        QDropEvent drop(QPointF(cell->rect().center()), action, &payload, Qt::LeftButton, Qt::NoModifier);
         QApplication::sendEvent(cell, &drop);
         assert(drop.isAccepted());
     };
@@ -316,22 +319,44 @@ int main(int argc, char** argv)
         QKeyEvent event(QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier);
         QApplication::sendEvent(cell, &event);
     };
-    const auto quantity = [&](ShipComponentType component) {
+    const auto fitted = [&](ShipSlotId slot) -> std::optional<ShipComponentType> {
         const auto draft = bankDesigner.draft();
-        return std::count(draft.components.begin(), draft.components.end(), component);
+        const auto placed = std::find_if(draft.placements.begin(), draft.placements.end(),
+            [slot](const auto& placement) { return placement.slot == slot; });
+        return placed == draft.placements.end() ? std::nullopt : std::optional{placed->component};
+    };
+    const auto fitSelected = [&](ShipComponentType type, ShipSlotId slot) {
+        auto* catalog = bankDesigner.findChild<QListWidget*>("shipComponentCatalog");
+        QListWidgetItem* item = nullptr;
+        for (int row = 0; row < catalog->count(); ++row)
+            if (catalog->item(row)->data(Qt::UserRole).toInt() == int(type)) item = catalog->item(row);
+        assert(item && item->data(Qt::UserRole + 1).toBool());
+        catalog->setCurrentItem(item);
+        bankDesigner.findChild<QToolButton*>(QString("shipSlot_%1").arg(slot))->click();
+        auto* button = bankDesigner.findChild<QPushButton*>("fitSelectedComponent");
+        assert(button && button->isEnabled());
+        button->click();
     };
     fit(ShipComponentType::MoleScanner, 200);
-    assert(quantity(ShipComponentType::MoleScanner) == 2);
-    assert(quantity(ShipComponentType::RhinoScanner) == 0);
-    remove(201);
-    assert(quantity(ShipComponentType::MoleScanner) == 1);
+    assert(fitted(200) == ShipComponentType::MoleScanner && !fitted(201));
+    fit(ShipComponentType::RhinoScanner, 201);
+    assert(fitted(200) == ShipComponentType::MoleScanner && fitted(201) == ShipComponentType::RhinoScanner);
+    fitSelected(ShipComponentType::StarsFuelTank, 202);
+    assert(fitted(202) == ShipComponentType::StarsFuelTank && !fitted(203) && !fitted(204));
+    fitSelected(ShipComponentType::StarsCargoPod, 203);
+    fit(ShipComponentType::Laser, 204);
+    assert(fitted(202) == ShipComponentType::StarsFuelTank && fitted(203) == ShipComponentType::StarsCargoPod
+        && fitted(204) == ShipComponentType::Laser);
+    fit(ShipComponentType::StarsCargoPod, 202, 203);
+    assert(fitted(202) == ShipComponentType::StarsCargoPod && fitted(203) == ShipComponentType::StarsFuelTank
+        && fitted(204) == ShipComponentType::Laser);
+    remove(203);
+    assert(!fitted(203) && fitted(202) == ShipComponentType::StarsCargoPod && fitted(204) == ShipComponentType::Laser);
+    fit(ShipComponentType::Laser, 203, 204);
+    assert(fitted(203) == ShipComponentType::Laser && !fitted(204));
     fit(ShipComponentType::StarsFuelTank, 202);
-    assert(quantity(ShipComponentType::StarsFuelTank) == 3);
-    remove(204);
-    assert(quantity(ShipComponentType::StarsFuelTank) == 2);
+    assert(fitted(202) == ShipComponentType::StarsFuelTank && fitted(203) == ShipComponentType::Laser && !fitted(204));
     const auto placementsBefore = bankDesigner.draft().placements;
-    fit(ShipComponentType::MoleScanner, 204, 200);
-    assert(bankDesigner.draft().placements == placementsBefore); // Cannot mix models in a partly filled bank.
     fit(ShipComponentType::StarsCargoPod, 205); // Shield/armor bank rejects a cargo pod.
     assert(bankDesigner.draft().placements == placementsBefore);
     const auto bankDraft = bankDesigner.draft();
@@ -416,12 +441,12 @@ int main(int argc, char** argv)
     dropEquipment(ShipComponentType::MoleSkinShield, ShipSlotCategory::Shield);
     dropEquipment(ShipComponentType::Tritanium, ShipSlotCategory::Armor);
     auto equipmentDraft = fittingDesigner.draft();
-    assert(std::count(equipmentDraft.components.begin(), equipmentDraft.components.end(), ShipComponentType::Laser) == 6);
-    assert(std::count(equipmentDraft.components.begin(), equipmentDraft.components.end(), ShipComponentType::MoleSkinShield) == 8);
-    assert(std::count(equipmentDraft.components.begin(), equipmentDraft.components.end(), ShipComponentType::Tritanium) == 6);
+    assert(std::count(equipmentDraft.components.begin(), equipmentDraft.components.end(), ShipComponentType::Laser) == 1);
+    assert(std::count(equipmentDraft.components.begin(), equipmentDraft.components.end(), ShipComponentType::MoleSkinShield) == 1);
+    assert(std::count(equipmentDraft.components.begin(), equipmentDraft.components.end(), ShipComponentType::Tritanium) == 1);
     assert(ship_design_valid({99, 1, equipmentDraft.name, equipmentDraft.hull, equipmentDraft.components, equipmentDraft.placements}));
     preview = fittingDesigner.findChild<QLabel*>("shipDesignPreview");
-    assert(preview && preview->text().contains("2300 dp") && preview->text().contains("200 dp"));
+    assert(preview && preview->text().contains("2050 dp") && preview->text().contains("25 dp"));
     dropEquipment(ShipComponentType::Tritanium, ShipSlotCategory::Weapon);
     assert(fittingDesigner.draft().components == equipmentDraft.components);
     dropEquipment(ShipComponentType::LangstonShell, ShipSlotCategory::Shield); // No acquisition.
