@@ -1885,7 +1885,9 @@ void reconnaissance_and_programs_round_trip()
     assert(loaded.state.players[0].enemyContacts.front().shipCount==3);
     const auto evidence=std::find_if(loaded.strategicMessages.begin(),loaded.strategicMessages.end(),[](const auto& e){return e.contact.has_value();});
     assert(evidence!=loaded.strategicMessages.end() && evidence->contact->lastSeenTurn==2);
+    loaded.selectedFleet = enemy.id;
     assert(write_save_game_file(path,loaded,error) && read_save_game_file(path,save,error));
+    assert(save.selectedFleet == enemy.id);
     assert(std::any_of(save.strategicMessages.begin(),save.strategicMessages.end(),[](const auto& e){return e.contact && e.contact->shipCount==3;}));
     auto player=make_player_turn(save,1);
     assert(player.state.players[0].pendingEnemyContacts.empty() && player.state.players[0].observedSensorStatus.empty());

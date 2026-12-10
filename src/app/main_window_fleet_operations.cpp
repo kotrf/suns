@@ -107,6 +107,12 @@ void MainWindow::installFleetOperationsPanel()
     headerLayout->addWidget(fleetContext);
     if (auto* heading = findChild<QLabel*>("routeProgramHeading")) heading->hide();
 
+    auto* ownControls = new QWidget(header);
+    auto* ownLayout = new QVBoxLayout(ownControls);
+    ownLayout->setContentsMargins(0, 0, 0, 0);
+    ownLayout->setSpacing(headerLayout->spacing());
+    headerLayout->addWidget(ownControls);
+
     auto* telemetryRow = new QHBoxLayout;
     telemetryRow->setSpacing(5);
     if (auto* portrait = findChild<QLabel*>("fleetPortrait")) telemetryRow->addWidget(portrait);
@@ -116,12 +122,12 @@ void MainWindow::installFleetOperationsPanel()
         if (auto* gauge = findChild<QProgressBar*>(name)) gauges->addWidget(gauge);
     }
     telemetryRow->addLayout(gauges, 1);
-    headerLayout->addLayout(telemetryRow);
-    if (auto* comms = findChild<QLabel*>("fleetCommunicationSummary")) headerLayout->addWidget(comms);
+    ownLayout->addLayout(telemetryRow);
+    if (auto* comms = findChild<QLabel*>("fleetCommunicationSummary")) ownLayout->addWidget(comms);
     auto* actions = new QHBoxLayout;
     actions->setSpacing(4);
     if (auto* transfer = findChild<QPushButton*>("fleetTransferCargoButton")) actions->addWidget(transfer, 1);
-    auto* detailsButton = new QToolButton(header);
+    auto* detailsButton = new QToolButton(ownControls);
     detailsButton->setObjectName("fleetDetailsButton");
     detailsButton->setText("Details / logistics");
     detailsButton->setCheckable(true);
@@ -129,7 +135,7 @@ void MainWindow::installFleetOperationsPanel()
     detailsButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     detailsButton->setToolTip("Ship composition, dockside loading, rename, merge, split and colonize");
     actions->addWidget(detailsButton, 1);
-    auto* battleButton = new QPushButton("Battle plan…", header);
+    auto* battleButton = new QPushButton("Battle plan…", ownControls);
     battleButton->setObjectName("fleetBattlePlanButton");
     actions->addWidget(battleButton);
     connect(battleButton, &QPushButton::clicked, this, &MainWindow::openFleetBattlePlan);
@@ -141,8 +147,14 @@ void MainWindow::installFleetOperationsPanel()
     };
     connect(this, &MainWindow::routeProgramContextChanged, battleButton, refreshBattleButton);
     refreshBattleButton();
-    headerLayout->addLayout(actions);
-    layout->addWidget(header);
+    ownLayout->addLayout(actions);
+    auto* contactSummary = new QLabel(header);
+    contactSummary->setObjectName("fleetContactSummary");
+    contactSummary->setTextFormat(Qt::PlainText);
+    contactSummary->setWordWrap(true);
+    contactSummary->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    headerLayout->addWidget(contactSummary);
+    layout->addWidget(header, 0, Qt::AlignTop);
 
     auto* editorScroll = new QScrollArea(root);
     editorScroll->setObjectName("fleetOrdersScrollArea");
@@ -159,6 +171,16 @@ void MainWindow::installFleetOperationsPanel()
     });
     editorScroll->setWidget(routePanel);
     layout->addWidget(editorScroll, 1);
+    const auto refreshContact = [this, contactSummary, ownControls, editorScroll] {
+        const auto summary = selectedFleetContactSummary();
+        const bool inspectingContact = !summary.isEmpty();
+        contactSummary->setText(summary);
+        contactSummary->setVisible(inspectingContact);
+        ownControls->setHidden(inspectingContact);
+        editorScroll->setHidden(inspectingContact);
+    };
+    connect(this, &MainWindow::routeProgramContextChanged, contactSummary, refreshContact);
+    refreshContact();
     root->setStyleSheet(R"(
         QWidget#fleetOperationsPanel QProgressBar { min-height: 18px; max-height: 18px; }
         QWidget#fleetOperationsPanel QPushButton, QWidget#fleetOperationsPanel QToolButton {

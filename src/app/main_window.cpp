@@ -828,12 +828,12 @@ void MainWindow::rebuildScene(bool planningStateChanged)
     if (planningStateChanged) ++planningRevision_;
     const auto selectionToRestore = selection_.star;
 
-    if (!selectedFleet()) {
-        const auto& planned = fleetPlanningState();
-        const auto fallback = std::find_if(planned.fleets.begin(), planned.fleets.end(), [this](const Fleet& fleet) {
+    const auto& playerView = fleetPlanningState();
+    if (!selection_.fleet || !findFleet(playerView, *selection_.fleet)) {
+        const auto fallback = std::find_if(playerView.fleets.begin(), playerView.fleets.end(), [this](const Fleet& fleet) {
             return fleet.owner == pendingOrders_.player;
         });
-        selection_.fleet = fallback == planned.fleets.end()
+        selection_.fleet = fallback == playerView.fleets.end()
             ? std::optional<FleetId>{}
             : std::optional<FleetId>{fallback->id};
         warpControlFleetId_.reset();
@@ -846,7 +846,6 @@ void MainWindow::rebuildScene(bool planningStateChanged)
     selection_.star = selectionToRestore;
     addBackgroundStars(scene_, state_.galaxySeed);
 
-    const auto& playerView = fleetPlanningState();
     if(!property("hideTransportLines").toBool())for(const auto& line:playerView.players.front().transportLines) {
         QPen pen(line.spec.active?QColor(70,190,190,120):QColor(130,130,130,90));
         pen.setStyle(Qt::DashLine);pen.setWidthF(1.3);pen.setCosmetic(true);

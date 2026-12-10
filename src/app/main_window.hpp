@@ -325,6 +325,7 @@ private:
     [[nodiscard]] const Planet* selectedFriendlyColonyForFleet() const;
     [[nodiscard]] QString selectedPlanetPanelSummary() const;
     [[nodiscard]] QString selectedFleetPanelSummary() const;
+    [[nodiscard]] QString selectedFleetContactSummary() const;
     void refreshFleetCompositionTable();
     [[nodiscard]] QString fleetLocationName(Position position) const;
     void refreshFleetSummary();

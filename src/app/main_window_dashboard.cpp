@@ -3,6 +3,7 @@
 #include "suns/campaign.hpp"
 #include "suns/stations.hpp"
 #include "suns/player_knowledge.hpp"
+#include "suns/reconnaissance.hpp"
 
 #include "suns/communications.hpp"
 
@@ -293,6 +294,39 @@ QString MainWindow::selectedPlanetPanelSummary() const
     }
 
     return lines.join("<br>");
+}
+
+QString MainWindow::selectedFleetContactSummary() const
+{
+    if (!selection_.fleet || selectedFleet()) return {};
+    const auto& received = receivedPlayerState();
+    const auto* player = find_player(received, pendingOrders_.player);
+    if (!player) return {};
+    const auto found = std::find_if(player->enemyContacts.begin(), player->enemyContacts.end(),
+        [id = *selection_.fleet](const ReconContact& contact) {
+            return contact.fleet == id && !contact.lost && contact.quality != ContactQuality::Probable;
+        });
+    if (found == player->enemyContacts.end()) return {};
+
+    const auto& contact = *found;
+    const auto age = received.turn > contact.lastSeenTurn ? received.turn - contact.lastSeenTurn : 0;
+    auto position = QString("Reported position %1, %2")
+        .arg(contact.position.x, 0, 'f', 1).arg(contact.position.y, 0, 'f', 1);
+    if (contact.uncertainty > 0) position += QString(" ±%1 ly").arg(contact.uncertainty);
+    QStringList lines{
+        QString("%1 contact %2 • Empire %3").arg(contact_quality_name(contact.quality))
+            .arg(contact.fleet).arg(contact.owner),
+        QString("Last seen in year %1 • age %2").arg(qulonglong(contact.lastSeenTurn)).arg(qulonglong(age)),
+        position,
+        QString("Estimated mass %1–%2 kt").arg(contact.massMinimum, 0, 'f', 0).arg(contact.massMaximum, 0, 'f', 0)
+    };
+    if (contact.quality == ContactQuality::Identified) {
+        QStringList hulls;
+        for (const auto hull : contact.hulls) hulls << QString::fromStdString(hull_spec(hull).name);
+        lines << QString("Ships: %1").arg(contact.shipCount)
+              << QString("Hull classes: %1").arg(hulls.join(", "));
+    }
+    return lines.join('\n');
 }
 
 QString MainWindow::selectedFleetPanelSummary() const
