@@ -73,6 +73,38 @@ struct MainWindowTestAccess {
         window.state_.fleets.front().telemetry.position = {20, 25};
         window.rebuildScene();
     }
+    static void foreignContact(MainWindow& window)
+    {
+        setup(window);
+        window.state_.turn = 5;
+        auto foreign = window.state_.fleets.front();
+        foreign.id = 12;
+        foreign.owner = 2;
+        foreign.name = "Private foreign name";
+        foreign.position = {700, 600};
+        foreign.telemetry.position = foreign.position;
+        window.state_.fleets.push_back(foreign);
+        window.state_.players.front().enemyContacts = {{
+            .fleet = foreign.id, .owner = foreign.owner, .position = {35, 30}, .uncertainty = 1.5,
+            .quality = ContactQuality::Confirmed, .observedTurn = 3, .lastSeenTurn = 3,
+            .deliveryTurn = 4, .sourceFleet = 1, .massMinimum = 40, .massMaximum = 80
+        }};
+        window.rebuildScene();
+    }
+    static void identifyForeignContact(MainWindow& window)
+    {
+        auto& contact = window.state_.players.front().enemyContacts.front();
+        contact.quality = ContactQuality::Identified;
+        contact.uncertainty = 0;
+        contact.shipCount = 2;
+        contact.hulls = {ShipHullType::Frigate};
+        window.rebuildScene();
+    }
+    static void loseForeignContact(MainWindow& window)
+    {
+        window.state_.players.front().enemyContacts.front().lost = true;
+        window.rebuildScene();
+    }
     static void labels(MainWindow& window) { window.refreshMapLabels(); }
     static void passiveScanner(MainWindow& window)
     {
@@ -364,6 +396,41 @@ int main(int argc, char** argv)
     click(window, fleetCenter, Qt::LeftButton);
     assert(window.selectedFleetForRouteProgram() == 1);
     assert(MainWindowTestAccess::selectionKind(window) == 2);
+
+    // A foreign marker inspects the reported contact and cannot become a route source.
+    MainWindowTestAccess::foreignContact(window);
+    view->resetTransform();
+    view->centerOn(35, 30);
+    click(window, {35, 30}, Qt::LeftButton);
+    assert(window.session()->selection().fleet == 12);
+    assert(window.selectedFleetForRouteProgram() == 0);
+    auto* contactSummary = window.findChild<QLabel*>("fleetContactSummary");
+    auto* fleetOrders = window.findChild<QWidget*>("fleetOrdersScrollArea");
+    assert(contactSummary && contactSummary->isVisible() && fleetOrders && !fleetOrders->isVisible());
+    assert(contactSummary->text().contains("Confirmed") && contactSummary->text().contains("Empire 2"));
+    assert(contactSummary->text().contains("35.0, 30.0") && contactSummary->text().contains("40–80 kt"));
+    assert(!contactSummary->text().contains("Private foreign name") && !contactSummary->text().contains("Hull classes"));
+    click(window, {-80, -55}, Qt::RightButton);
+    assert(MainWindowTestAccess::orders(window).orders.empty());
+
+    MainWindowTestAccess::identifyForeignContact(window);
+    QApplication::processEvents();
+    assert(window.session()->selection().fleet == 12);
+    assert(contactSummary->text().contains("Ships: 2") && contactSummary->text().contains("Frigate"));
+
+    auto* fleetSource = window.findChild<QComboBox*>("routeSourceFleetCombo");
+    assert(fleetSource && fleetSource->findData(1u) >= 0 && fleetSource->findData(12u) == -1);
+    fleetSource->setCurrentIndex(fleetSource->findData(1u));
+    assert(window.selectedFleetForRouteProgram() == 1);
+    assert(!contactSummary->isVisible() && fleetOrders->isVisible());
+    click(window, {35, 30}, Qt::LeftButton);
+    assert(window.session()->selection().fleet == 12);
+
+    MainWindowTestAccess::loseForeignContact(window);
+    QApplication::processEvents();
+    assert(window.selectedFleetForRouteProgram() == 1);
+    assert(!contactSummary->isVisible() && fleetOrders->isVisible());
+
     // Occupied systems have one ring, regardless of fleet count. Clicking the
     // core keeps system selection; clicking the annulus opens a fleet picker.
     for (const auto zoom : {0.5, 1.0, 2.5, 8.0}) {
@@ -396,6 +463,18 @@ int main(int argc, char** argv)
         QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         assert(window.selectedFleetForRouteProgram() == 2);
         assert(MainWindowTestAccess::selectionKind(window) == 2);
+
+        if (zoom == 1.0) {
+            click(window, {-80, -65}, Qt::LeftButton);
+            menu = window.findChild<QMenu*>("mapFleetPicker");
+            assert(menu && menu->isVisible());
+            for (auto* action : menu->actions()) if (action->data().toUInt() == 3) action->trigger();
+            QApplication::processEvents();
+            QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            assert(window.session()->selection().fleet == 3);
+            assert(window.selectedFleetForRouteProgram() == 0);
+            assert(contactSummary->isVisible() && contactSummary->text().contains("Empire 2"));
+        }
 
         MainWindowTestAccess::orbits(window);
         assert(window.beginRouteProgramMapTargetPick());
