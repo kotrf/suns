@@ -216,7 +216,7 @@ void MainWindow::installPlanetaryEngineering()
         if(atmospheric)effect->setText(effect->text()+QString("\nTarget surface radiation: %1 / 100; maximum correction: %2 points. 6000 work, at most 80/year (at least 75 years), I/B/G 600/300/600 kt. One engineering slot. Natural axes and ordinary terraforming are preserved.")
             .arg(projected.engineering.targetRadiation).arg(projected.engineering.strength));
     };
-    const auto load=[=] {
+    const auto load=[=,this] {
         const auto known=knownWorld(); const auto* p=find_planet(known,planets->currentData().toUInt());
         const QSignalBlocker a(output),b(project),c(target),d(targetRadiation);
         if(p && p->engineering.kind!=PlanetaryEngineeringKind::None) {
