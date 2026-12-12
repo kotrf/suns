@@ -1,5 +1,6 @@
 #include "main_window.hpp"
 #include "ship_designer_dialog.hpp"
+#include "drag_enter_fixture.hpp"
 #include "suns/scanners.hpp"
 #include "suns/mining.hpp"
 #include "suns/equipment.hpp"
@@ -10,7 +11,6 @@
 #include <QComboBox>
 #include <QCheckBox>
 #include <QLineEdit>
-#include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QListWidget>
 #include <QLabel>
@@ -263,7 +263,7 @@ int main(int argc, char** argv)
     QMimeData mime;
     mime.setData("application/x-suns-ship-component",
         QByteArray::number(static_cast<int>(ShipComponentType::GalaxyScoop)) + ":0");
-    QDragEnterEvent enter(target->rect().center(), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    auto enter = editor_test::dragEnter(target->rect().center(), Qt::CopyAction, &mime);
     QApplication::sendEvent(target, &enter);
     assert(enter.isAccepted());
     QDropEvent drop(QPointF(target->rect().center()), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
@@ -286,7 +286,7 @@ int main(int argc, char** argv)
     QApplication::processEvents();
     auto* bank = heavyDesigner.findChild<QToolButton*>("shipSlot_100");
     assert(bank);
-    QDragEnterEvent bankEnter(bank->rect().center(), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    auto bankEnter = editor_test::dragEnter(bank->rect().center(), Qt::CopyAction, &mime);
     QApplication::sendEvent(bank, &bankEnter);
     QDropEvent bankDrop(QPointF(bank->rect().center()), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
     QApplication::sendEvent(bank, &bankDrop);
@@ -307,7 +307,7 @@ int main(int argc, char** argv)
         QMimeData payload;
         payload.setData("application/x-suns-ship-component", QByteArray::number(int(component)) + ":" + QByteArray::number(source));
         const auto action = source ? Qt::MoveAction : Qt::CopyAction;
-        QDragEnterEvent enter(cell->rect().center(), action, &payload, Qt::LeftButton, Qt::NoModifier);
+        auto enter = editor_test::dragEnter(cell->rect().center(), action, &payload);
         QApplication::sendEvent(cell, &enter);
         QDropEvent drop(QPointF(cell->rect().center()), action, &payload, Qt::LeftButton, Qt::NoModifier);
         QApplication::sendEvent(cell, &drop);
@@ -393,7 +393,7 @@ int main(int argc, char** argv)
     const auto dropRobot = [&](ShipComponentType component) {
         QMimeData payload;
         payload.setData("application/x-suns-ship-component", QByteArray::number(int(component)) + ":0");
-        QDragEnterEvent enter(cell->rect().center(), Qt::CopyAction, &payload, Qt::LeftButton, Qt::NoModifier);
+        auto enter = editor_test::dragEnter(cell->rect().center(), Qt::CopyAction, &payload);
         QApplication::sendEvent(cell, &enter);
         QDropEvent drop(QPointF(cell->rect().center()), Qt::CopyAction, &payload, Qt::LeftButton, Qt::NoModifier);
         QApplication::sendEvent(cell, &drop);
@@ -432,7 +432,7 @@ int main(int argc, char** argv)
         assert(target);
         QMimeData payload;
         payload.setData("application/x-suns-ship-component", QByteArray::number(int(type)) + ":0");
-        QDragEnterEvent enter(target->rect().center(), Qt::CopyAction, &payload, Qt::LeftButton, Qt::NoModifier);
+        auto enter = editor_test::dragEnter(target->rect().center(), Qt::CopyAction, &payload);
         QApplication::sendEvent(target, &enter);
         QDropEvent drop(QPointF(target->rect().center()), Qt::CopyAction, &payload, Qt::LeftButton, Qt::NoModifier);
         QApplication::sendEvent(target, &drop);
