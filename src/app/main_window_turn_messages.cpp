@@ -1152,9 +1152,10 @@ void MainWindow::appendTurnMessages(const std::vector<GameEvent>& events)
 
     // Age filters advance even in a year with no reports for this player.
     if (turnMessages_.empty()) return;
-    session_->publishMessages(this);
-    refreshTurnMessages();
-    if (turnMessages_.size() == previousSize) return;
+    const bool ageOnly = turnMessages_.size() == previousSize;
+    session_->publishMessages(this, ageOnly);
+    refreshTurnMessages(ageOnly);
+    if (ageOnly) return;
     turnMessagesDock_->show();
     turnMessagesDock_->raise();
 }
@@ -1179,23 +1180,37 @@ void MainWindow::displayTurnMessage(QListWidgetItem* item, bool markRead)
     }
     const auto text = event_text(receivedPlayerState(), *event);
     if (event->kind == GameEventKind::SpaceBattle) turnMessageBody_->setHtml(text);
-    else turnMessageBody_->setPlainText(text);
+    else if (turnMessageBody_->toPlainText() != text) turnMessageBody_->setPlainText(text);
     turnMessageShowOnMapButton_->setEnabled(event->kind == GameEventKind::EmissionDetected || event->star != 0 || event->fleet != 0);
     turnMessageHideSimilarButton_->setEnabled(true);
 }
 
-void MainWindow::refreshTurnMessages()
+void MainWindow::refreshTurnMessages(bool ageOnly)
 {
     if (!turnMessagesList_ || !turnMessagesSummary_) return;
+    const auto age = turnMessageAgeFilter_ ? turnMessageAgeFilter_->currentData().toUInt() : 0;
+    const auto expired = [this, age](std::uint64_t turn) {
+        return age && turn <= state_.turn && state_.turn - turn >= age;
+    };
+
+    // The archive can stay fixed while a received contact disappears or a
+    // formerly unknown world gains a name. Compare just the subject data.
+    const auto* received = turnMessages_.empty() ? nullptr : &receivedPlayerState();
+    ReportNames names;
+    if (received) {
+        for (const auto& fleet : received->fleets) names.fleets.emplace(fleet.id, fleet.name);
+        for (const auto& planet : received->planets) names.planets.emplace(planet.id, planet.name);
+        for (const auto& design : received->shipDesigns) names.designs.emplace(design.id, design.name);
+    }
+    const bool planetsChanged = names.planets != reportNames_.planets;
+    const bool subjectsChanged = ageOnly && names != reportNames_;
+    reportNames_ = std::move(names);
     const auto selectedId = turnMessagesList_->currentItem()
         ? turnMessagesList_->currentItem()->data(kEventIdRole).toULongLong()
         : 0;
 
     // A star-only report belongs to its first planet. Resolve that relationship
     // once per refresh, including for older reports outside the age filter.
-    // During document replacement the history is cleared before the new
-    // recipient is installed. Only request the player view for actual reports.
-    const auto* received = turnMessages_.empty() ? nullptr : &receivedPlayerState();
     std::unordered_map<StarId, PlanetId> planetAtStar;
     if (received) {
         for (const auto& planet : received->planets) planetAtStar.try_emplace(planet.star, planet.id);
@@ -1209,7 +1224,7 @@ void MainWindow::refreshTurnMessages()
     const auto selectedPlanet = turnMessagePlanetFilter_
         ? static_cast<PlanetId>(turnMessagePlanetFilter_->currentData().toUInt())
         : 0;
-    if (turnMessagePlanetFilter_) {
+    if (turnMessagePlanetFilter_ && (!ageOnly || planetsChanged)) {
         std::set<PlanetId> planets;
         for (const auto& event : turnMessages_) {
             if (const auto planet = reportPlanet(event); planet != 0) planets.insert(planet);
@@ -1228,7 +1243,6 @@ void MainWindow::refreshTurnMessages()
         turnMessagePlanetFilter_->setCurrentIndex(index >= 0 ? index : 0);
     }
 
-    const auto age = turnMessageAgeFilter_ ? turnMessageAgeFilter_->currentData().toUInt() : 0;
     const auto type = turnMessageTypeFilter_
         ? static_cast<MessageTypeFilter>(turnMessageTypeFilter_->currentData().toInt())
         : MessageTypeFilter::All;
@@ -1236,20 +1250,55 @@ void MainWindow::refreshTurnMessages()
         ? static_cast<PlanetId>(turnMessagePlanetFilter_->currentData().toUInt())
         : 0;
 
+    // An age-only notification is shared, but the filters belong to each
+    // window. A new planet can also change which star-only reports match.
+    if (ageOnly && (!oldestVisibleReportTurn_ || !expired(*oldestVisibleReportTurn_))
+        && (!selectedPlanet || !planetsChanged)) {
+        if (subjectsChanged) {
+            // Update names in place, preserving selection and scroll position.
+            for (int row = 0; row < turnMessagesList_->count(); ++row) {
+                auto* item = turnMessagesList_->item(row);
+                const auto* event = find_event(turnMessages_, item);
+                if (!event) continue;
+                const auto subject = event_subject(*received, *event);
+                if (item->text() == subject) continue;
+                item->setText(subject);
+                item->setToolTip(QStringLiteral("<qt>%1</qt>").arg(subject.toHtmlEscaped()));
+            }
+        }
+        const auto before = hiddenTurnMessagesCount_;
+        while (!hiddenReportsByTurn_.empty() && expired(hiddenReportsByTurn_.begin()->first)) {
+            hiddenTurnMessagesCount_ -= hiddenReportsByTurn_.begin()->second;
+            hiddenReportsByTurn_.erase(hiddenReportsByTurn_.begin());
+        }
+        if (before != hiddenTurnMessagesCount_) updateTurnMessagesSummary();
+        auto* selected = turnMessagesList_->currentItem();
+        const auto* event = find_event(turnMessages_, selected);
+        if (event && (subjectsChanged || event->kind == GameEventKind::SystemSurveyed
+                      || event->kind == GameEventKind::ResearchLevelCompleted))
+            displayTurnMessage(selected, false);
+        return;
+    }
+
+    oldestVisibleReportTurn_.reset();
+    hiddenReportsByTurn_.clear();
     const QSignalBlocker listSignals(turnMessagesList_);
     turnMessagesList_->clear();
     std::size_t hidden = 0;
     QListWidgetItem* restore = nullptr;
     for (auto i = turnMessages_.size(); i > 0; --i) {
         const auto* event = &turnMessages_[i - 1];
-        if (age > 0 && state_.turn >= event->turn && state_.turn - event->turn >= age) continue;
+        if (expired(event->turn)) continue;
         if (!matches_type(*event, type)) continue;
         if (planetFilter != 0 && reportPlanet(*event) != planetFilter) continue;
         const auto eventClass = message_class(*event);
         if (hiddenTurnMessageClasses_.contains(eventClass)) {
             ++hidden;
+            if (age) ++hiddenReportsByTurn_[event->turn];
             continue;
         }
+        if (age && (!oldestVisibleReportTurn_ || event->turn < *oldestVisibleReportTurn_))
+            oldestVisibleReportTurn_ = event->turn;
 
         // Populate the detached row first. Each setData on an attached item
         // would emit dataChanged and invalidate the view's layout.

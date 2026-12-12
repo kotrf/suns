@@ -16,6 +16,7 @@
 #include <QVariant>
 
 #include <functional>
+#include <map>
 #include <optional>
 #include <set>
 #include <vector>
@@ -284,7 +285,7 @@ private:
     void refreshPlanetPolish();
     void appendTurnMessages(const std::vector<GameEvent>& events);
     void resetTurnMessages();
-    void refreshTurnMessages();
+    void refreshTurnMessages(bool ageOnly = false);
     void displayTurnMessage(QListWidgetItem* item, bool markRead);
     void updateTurnMessagesSummary();
     void openResearchDialog();
@@ -397,6 +398,7 @@ private:
     bool sessionPanelsRefresh_{};
     bool sessionSelectionRefresh_{};
     bool sessionMessagesRefresh_{};
+    bool sessionMessageAgeRefresh_{};
     bool sessionMetadataRefresh_{};
     bool sessionDocumentRefresh_{};
     bool mapExpanded_{};
@@ -410,6 +412,14 @@ private:
     std::set<std::uint64_t>& readTurnMessageIds_;
     std::set<QString> hiddenTurnMessageClasses_;
     std::size_t hiddenTurnMessagesCount_{};
+    std::optional<std::uint64_t> oldestVisibleReportTurn_;
+    std::map<std::uint64_t, std::size_t> hiddenReportsByTurn_;
+    struct ReportNames {
+        std::map<FleetId, std::string> fleets;
+        std::map<PlanetId, std::string> planets;
+        std::map<ShipDesignId, std::string> designs;
+        bool operator==(const ReportNames&) const = default;
+    } reportNames_;
     QPointer<ShipDesignerDialog> shipDesigner_;
     QPointer<TechnologyCatalogDialog> technologyCatalog_;
     QPointer<QDialog> colonyTemplatesDialog_;

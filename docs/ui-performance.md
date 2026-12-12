@@ -87,6 +87,20 @@ A separate Turn Messages check with all turns visible measured 357.2 and
 6.4 ms of CPU time for five successive selections, respectively. Rebuilding
 the full list took 131.5 and 34.0 ms. These are medians over five batches.
 
+For a year without new reports, each window checks its own age filter.
+An unchanged list keeps the current row and scroll position. Expiring hidden
+reports updates their count, and changed contact names can update rows in
+place. New reports, explicitly changed filters and document replacements
+still rebuild the list.
+
+A separate offscreen check used 25,000 synthetic reports in All turns,
+selected row 40 and scrolled to row 13,000 before advancing a quiet year.
+With the received player view already available, median time inside
+`appendTurnMessages` fell from 73 ms on `207c051` to under 0.1 ms over
+five runs. The model reset five times on the prior build and zero times
+after the fix. The regression checks row identity and scrolling without a
+timing threshold.
+
 For two late-game inputs, resolving a single controlled turn including
 computer orders took 3.02 and 2.69 seconds on main, then 0.36 and 0.31
 seconds after the changes (median of three runs each). The serialized next

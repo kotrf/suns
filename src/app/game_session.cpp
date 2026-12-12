@@ -292,9 +292,9 @@ void GameSession::publishMetadata(QObject* origin)
     publishedMetadata_ = std::move(stamp);
     emit changed(Change::Metadata, origin);
 }
-void GameSession::publishMessages(QObject* origin)
+void GameSession::publishMessages(QObject* origin, bool ageOnly)
 {
-    if (!documentUpdateDepth_) emit changed(Change::Messages, origin);
+    if (!documentUpdateDepth_) emit changed(ageOnly ? Change::MessageAge : Change::Messages, origin);
 }
 GameSession::DocumentUpdate GameSession::beginDocumentUpdate(QObject* origin)
 {

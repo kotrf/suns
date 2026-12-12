@@ -14,6 +14,8 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QPointer>
+#include <QPersistentModelIndex>
+#include <QScrollBar>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QSettings>
@@ -73,10 +75,13 @@ struct MainWindowTestAccess {
         w.turnMessageShowOnMapButton_->click();
         assert(w.selection_.fleet == last.id);
 
+        const QPersistentModelIndex selected(w.turnMessagesList_->currentIndex());
         w.state_.turn += 2;
         w.rebuildScene();
-        w.refreshTurnMessages();
+        w.appendTurnMessages({});
+        assert(selected.isValid());
         assert(!w.turnMessagesList_->currentItem()->text().contains(name));
+        assert(!w.turnMessagesList_->currentItem()->toolTip().contains(name));
         assert(!w.turnMessageBody_->toPlainText().contains(name));
         w.turnMessageShowOnMapButton_->click();
         assert(w.selection_.fleet == 1 && w.selection_.star == arrival.star);
@@ -118,6 +123,92 @@ static void installWorkspace(suns::MainWindow& window)
     window.installResearch();
     window.installEmpireHistory();
     window.installPanelLayoutFixes();
+}
+
+static void quietReportYear()
+{
+    using namespace suns;
+    MainWindow archive;
+    archive.installTurnMessages();
+    MainWindow recent(archive.session());
+    recent.installTurnMessages();
+    auto* age = archive.findChild<QComboBox*>("turnMessageAgeFilter");
+    auto* otherAge = recent.findChild<QComboBox*>("turnMessageAgeFilter");
+    auto* list = archive.findChild<QListWidget*>("turnMessagesList");
+    auto* other = recent.findChild<QListWidget*>("turnMessagesList");
+    age->setCurrentIndex(age->findData(0));
+    otherAge->setCurrentIndex(otherAge->findData(1));
+    archive.show();
+
+    GameEvent event;
+    event.turn = event.observedTurn = archive.session()->state().turn;
+    event.recipient = archive.session()->pendingOrders().player;
+    event.kind = GameEventKind::SystemSurveyed;
+    event.star = 1;
+    std::vector<GameEvent> batch;
+    for (int i = 1; i <= 1000; ++i) {
+        event.id = i;
+        batch.push_back(event);
+    }
+    MainWindowTestAccess::deliverReports(archive, batch);
+    settle();
+    assert(list->count() == 1000 && other->count() == 1000);
+    list->setCurrentRow(40);
+    settle();
+    list->scrollToItem(list->item(600), QAbstractItemView::PositionAtCenter);
+    settle();
+    const auto scroll = list->verticalScrollBar()->value();
+    const QPersistentModelIndex selected(list->currentIndex());
+    assert(scroll > 0 && !list->viewport()->rect().intersects(list->visualItemRect(list->currentItem())));
+
+    MainWindowTestAccess::advanceReportYear(archive, {});
+    settle();
+    assert(selected.isValid() && list->currentIndex() == selected);
+    assert(list->verticalScrollBar()->value() == scroll);
+    assert(other->count() == 0);
+
+    // The peer may resolve a quiet year too. Duplicate and foreign events
+    // do not change this player's archive or a still-matching age window.
+    otherAge->setCurrentIndex(otherAge->findData(5));
+    assert(other->count() == 1000);
+    const QPersistentModelIndex kept(other->currentIndex());
+    ++event.recipient;
+    MainWindowTestAccess::advanceReportYear(recent, {batch.front(), event});
+    settle();
+    assert(kept.isValid() && selected.isValid() && list->verticalScrollBar()->value() == scroll);
+    for (int i = 0; i < 3; ++i) MainWindowTestAccess::advanceReportYear(archive, {});
+    settle();
+    assert(other->count() == 0 && !kept.isValid());
+    assert(selected.isValid() && list->verticalScrollBar()->value() == scroll);
+}
+
+static void hiddenReportExpires()
+{
+    using namespace suns;
+    MainWindow window;
+    window.installTurnMessages();
+    auto* age = window.findChild<QComboBox*>("turnMessageAgeFilter");
+    auto* list = window.findChild<QListWidget*>("turnMessagesList");
+    auto* summary = window.findChild<QLabel*>("turnMessagesSummary");
+    age->setCurrentIndex(age->findData(5));
+    GameEvent old;
+    old.id = 1;
+    old.turn = old.observedTurn = window.session()->state().turn;
+    old.recipient = window.session()->pendingOrders().player;
+    old.kind = GameEventKind::SystemSurveyed;
+    old.star = 1;
+    MainWindowTestAccess::deliverReports(window, {old});
+    window.findChild<QPushButton*>("hideSimilarTurnMessages")->click();
+    auto later = old;
+    later.id = 2;
+    later.kind = GameEventKind::FleetArrived;
+    ++later.turn;
+    MainWindowTestAccess::advanceReportYear(window, {later});
+    const QPersistentModelIndex visible(list->currentIndex());
+    assert(list->count() == 1 && summary->text().contains("1 hidden"));
+    for (int i = 0; i < 4; ++i) MainWindowTestAccess::advanceReportYear(window, {});
+    assert(visible.isValid() && !summary->text().contains("hidden"));
+    window.findChild<QPushButton*>("restoreHiddenTurnMessages")->click();
 }
 
 static void reportHistory()
@@ -193,6 +284,8 @@ int main(int argc, char** argv)
     assert(settingsDir.isValid());
     QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, settingsDir.path());
     reportHistory();
+    quietReportYear();
+    hiddenReportExpires();
     {
         MainWindow reports;
         reports.installTurnMessages();

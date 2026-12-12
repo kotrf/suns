@@ -29,7 +29,7 @@ struct WorkspaceSelectionContext {
 class GameSession final : public QObject {
     Q_OBJECT
 public:
-    enum class Change { Planning, Panels, Selection, Messages, Metadata, Document };
+    enum class Change { Planning, Panels, Selection, Messages, MessageAge, Metadata, Document };
     Q_ENUM(Change)
     GameSession();
     ~GameSession() override;
@@ -116,7 +116,7 @@ private:
     void publishPlanning(Change, QObject* origin);
     void publishSelection(QObject* origin);
     void publishMetadata(QObject* origin);
-    void publishMessages(QObject* origin);
+    void publishMessages(QObject* origin, bool ageOnly = false);
     void replaceDocument(QObject* origin);
 #ifdef SUNS_NETWORK_PLAY
     void setNetworkClient(std::unique_ptr<NetworkClient>);
