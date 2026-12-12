@@ -1,5 +1,6 @@
 #include "main_window.hpp"
 #include "ship_designer_dialog.hpp"
+#include "drag_enter_fixture.hpp"
 #include <QComboBox>
 #include <QDialog>
 #include <QTableWidget>
@@ -10,7 +11,6 @@
 #include <QEventLoop>
 #include <QTimer>
 #include "suns/campaign.hpp"
-#include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QLabel>
 #include <QListWidget>
@@ -403,8 +403,7 @@ int main(int argc, char** argv)
         QMimeData mime;
         mime.setData("application/x-suns-ship-component",
             QByteArray::number(static_cast<int>(suns::ShipComponentType::LongRangeScanner)) + ":200");
-        QDragEnterEvent enter(target->rect().center(), Qt::MoveAction, &mime,
-            Qt::LeftButton, Qt::NoModifier);
+        auto enter = editor_test::dragEnter(target->rect().center(), Qt::MoveAction, &mime);
         QApplication::sendEvent(target, &enter);
         assert(enter.isAccepted());
         QDropEvent drop(QPointF(target->rect().center()), Qt::MoveAction, &mime,
