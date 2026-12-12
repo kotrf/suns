@@ -3,6 +3,7 @@
 #include "suns/strategic_operations.hpp"
 #include "suns/communications.hpp"
 #include "suns/interstellar_medium.hpp"
+#include "fleet_sensor_sweep.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -20,7 +21,28 @@ struct Receiver {
     double nominal{};
     bool fastLinkJammed{};
     bool wakeOnContact{};
+    struct Dispatch {
+        FleetId carrier{};
+        CommunicationRoute route;
+    };
+    std::optional<Dispatch> dispatch{};
 };
+
+template<class Report>
+void schedule_report(const GameState& s, PlayerId owner, const Receiver& receiver, std::uint64_t turn, Report& report)
+{
+    if (receiver.dispatch) {
+        const auto& [carrier, route] = *receiver.dispatch;
+        report.transmissionFleet = carrier;
+        report.deliveryTurn = carrier ? kAwaitingTransmission : turn + route.propagationTurns + route.receiverDelay;
+    } else {
+        // A one-off scan or a read-only preview needs only the delivery time.
+        report.transmissionFleet = held_report_source(s, owner, receiver.position, turn, receiver.fleet);
+        report.deliveryTurn = report.transmissionFleet ? kAwaitingTransmission
+            : turn + communication_delay_turns(s, owner, receiver.position, turn);
+    }
+}
+
 bool newer(const ReconContact& a,const ReconContact& b)
 {
     return a.observedTurn>b.observedTurn || (a.observedTurn==b.observedTurn
@@ -70,8 +92,8 @@ bool live_receiver_allowed(const GameState& s,PlayerId owner,const Receiver& r)
 SensorStatus sensor_status(const GameState& s,PlayerId owner,const Receiver& r,std::uint64_t turn)
 {
     SensorStatus status; status.fleet=r.fleet; status.colony=r.colony; status.position=r.position;
-    status.observedTurn=turn; status.deliveryTurn=fleet_report_delivery_turn(s,owner,r.position,turn,r.fleet);
-    status.transmissionFleet=held_report_source(s,owner,r.position,turn,r.fleet);
+    status.observedTurn=turn;
+    schedule_report(s, owner, r, turn, status);
     status.interferencePercent=std::uint8_t(std::lround(r.interference*100));
     status.fastLinkJammed = r.fastLinkJammed;
     status.nominalRange=r.nominal; status.activeRange=r.passive?0:r.range;
@@ -115,8 +137,7 @@ std::optional<ReconContact> observe(const GameState& s,PlayerId owner,const Flee
         for(const auto& stack:fleet_ship_stacks(target)) if(const auto* design=find_ship_design(s,stack.design)) c.hulls.push_back(design->hull);
         std::sort(c.hulls.begin(),c.hulls.end()); c.hulls.erase(std::unique(c.hulls.begin(),c.hulls.end()),c.hulls.end());
     }
-    c.deliveryTurn=fleet_report_delivery_turn(s,owner,receiver.position,turn,receiver.fleet);
-    c.transmissionFleet=held_report_source(s,owner,receiver.position,turn,receiver.fleet);
+    schedule_report(s, owner, receiver, turn, c);
     return c;
 }
 void stage(Player& player,ReconContact c,std::optional<PlayerReportKind> event)
@@ -226,11 +247,23 @@ void observe_reconnaissance(GameState& s, std::uint64_t turn, std::span<const Wa
     std::set<FleetId> contactWakes;
     for(auto& player:s.players) {
         std::vector<Player::EnemyContact> visible;
-        const auto sensors=receivers(s,player.id,turn,true);
+        auto sensors=receivers(s,player.id,turn,true);
+        // A receiver sends its status and every contact from the same place
+        // under the same radio programme. Resolve this once, before staging
+        // reports or waking any transmitter in response to a detection.
+        {
+            const CommunicationQueryScope scope(s);
+            for (auto& receiver : sensors) {
+                auto& dispatch = receiver.dispatch.emplace();
+                dispatch.carrier = held_report_source(s, player.id, receiver.position, turn, receiver.fleet);
+                if (!dispatch.carrier) dispatch.route = communication_route(s, player.id, receiver.position, turn);
+            }
+        }
         std::vector<SensorStatus> statuses;
         for(const auto& receiver:sensors) {
             const auto status=sensor_status(s,player.id,receiver,turn); statuses.push_back(status);
-            if(status.deliveryTurn!=kAwaitingTransmission) record_report_transmission(s,player.id,receiver.position,turn,receiver.fleet);
+            if (status.deliveryTurn != kAwaitingTransmission)
+                detail::record_dispatched_report(s, player.id, receiver.position, turn, receiver.dispatch->route);
             auto duplicate=std::find_if(player.pendingSensorStatus.begin(),player.pendingSensorStatus.end(),[&](const auto& x){return x.fleet==status.fleet && x.colony==status.colony && x.observedTurn==turn;});
             if(duplicate==player.pendingSensorStatus.end()) player.pendingSensorStatus.push_back(status);
             const auto old=std::find_if(player.observedSensorStatus.begin(),player.observedSensorStatus.end(),[&](const auto& x){return x.fleet==status.fleet && x.colony==status.colony;});
@@ -284,8 +317,7 @@ void observe_reconnaissance(GameState& s, std::uint64_t turn, std::span<const Wa
             const auto source=std::find_if(sensors.begin(),sensors.end(),[&](const auto& r){return r.fleet==old.reportingFleet && r.colony==old.reportingColony;});
             if(source==sensors.end() || !old.observation.fleet) continue; // No surviving observer; age remains unknown.
             auto lost=old.observation; lost.lost=true; lost.observedTurn=turn;
-            lost.deliveryTurn=fleet_report_delivery_turn(s,player.id,source->position,turn,source->fleet);
-            lost.transmissionFleet=held_report_source(s,player.id,source->position,turn,source->fleet);
+            schedule_report(s, player.id, *source, turn, lost);
             stage(player,lost,PlayerReportKind::EnemyFleetLost);
         }
         std::sort(visible.begin(),visible.end(),[](const auto& a,const auto& b){return a.fleet<b.fleet;});

@@ -19,6 +19,7 @@
 #include <utility>
 
 #include "flight_sensor_fields.hpp"
+#include "fleet_ratings.hpp"
 
 namespace suns {
 namespace {
@@ -34,15 +35,12 @@ template<class F> void components(const GameState& state, const Fleet& fleet, F 
 
 double combined_rating(const GameState& state, const Fleet& fleet, double ShipComponentSpec::*rating)
 {
-    double best = 0;
-    for (const auto& stack : fleet_ship_stacks(fleet)) {
-        const auto* design = find_ship_design(state, stack.design);
-        if (!design) continue;
+    const auto best = detail::best_fleet_rating(state, fleet, [rating](const ShipDesign& design) {
         double remaining = 1;
-        for (auto component : design->components)
-            remaining *= 1 - std::clamp(component_spec(component).*rating / 100, 0.0, 1.0);
-        best = std::max(best, 1 - remaining);
-    }
+        for (auto component : design.components)
+            remaining *= 1 - std::clamp(detail::component_ratings(component).*rating / 100, 0.0, 1.0);
+        return 1 - remaining;
+    });
     return std::min(best, 0.95);
 }
 
@@ -71,7 +69,7 @@ void visit_stationary_sensor_interference(const GameState& state, std::optional<
         visit(station.owner, star->position, 30.0, [&] {
             double remaining = 1;
             for (const auto component : station.components)
-                remaining *= 1 - component_spec(component).jammingPercent / 100;
+                remaining *= 1 - detail::component_ratings(component).jammingPercent / 100;
             return 1 - remaining;
         });
     }
@@ -85,9 +83,11 @@ void visit_fleet_sensor_interference(const GameState& state, const Fleet& fleet,
         visit(fleet.position, kAreaJammerRangeLy, [&] {
             return fleet_area_jammer_active(state, fleet, turn) ? kAreaJammerSensorReduction : 0.0;
         });
-    visit(fleet.position, std::max(30.0, fleet_sensor_range(state, fleet)), [&] {
-        return combined_rating(state, fleet, &ShipComponentSpec::jammingPercent);
-    });
+    // Ordinary interference needs a fitted jammer. Avoid deriving both
+    // scanner ranges of every unrelated ship for every receiving radio.
+    const double strength = combined_rating(state, fleet, &ShipComponentSpec::jammingPercent);
+    if (strength > 0)
+        visit(fleet.position, std::max(30.0, fleet_sensor_range(state, fleet)), [strength] { return strength; });
 }
 
 template<class Visitor>

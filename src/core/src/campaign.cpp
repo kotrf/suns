@@ -585,6 +585,10 @@ PlayerView make_player_view(const GameState& host, PlayerId playerId)
         Planet known;
         if (owned) {
             known = planet;
+            // Only the host suppresses repeated shortage warnings. A remote
+            // owner learns of the blockage through the delivered report.
+            known.productionWaitingForMinerals = false;
+            known.productionWaitingForShipyard = false;
             for(auto& item:known.productionQueue)item.queueId=0; // Only frozen private evidence supplies identities.
             known.owner=playerId;
             known.defenses=0;known.warDamage={};known.aftermathKnownLocally=false;

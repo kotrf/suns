@@ -164,6 +164,18 @@ int main()
     auto surveyedView = make_player_view(state, 2);
     assert(known_precursor_artifact_hint(surveyedView.state, 2, surveyedPlanet.id).value_or(false));
     assert(find_planet_at_star(surveyedView.state, surveyedPlanet.star)->precursorArtifacts.researchPoints == 0);
+    // A rival can settle the surveyed world before another report arrives.
+    auto changed = state;
+    auto& site = *std::find_if(changed.planets.begin(), changed.planets.end(),
+        [&](const Planet& planet) { return planet.id == surveyedPlanet.id; });
+    site.owner = 1;
+    site.precursorArtifacts = {true, true, 1, 999};
+    assert(known_precursor_artifact_hint(changed, 2, site.id) == true);
+    const auto stale = make_player_view(changed, 2);
+    const auto* reported = find_planet_at_star(stale.state, site.star);
+    assert(reported && reported->precursorArtifacts.present);
+    assert(!reported->precursorArtifacts.claimed && !reported->precursorArtifacts.discoveredBy);
+    assert(!reported->precursorArtifacts.researchPoints);
     auto& variableStar = *std::find_if(state.stars.begin(), state.stars.end(),
         [&](const StarSystem& star) { return star.id == surveyedPlanet.star; });
     variableStar.variability = {12, 17, 5};

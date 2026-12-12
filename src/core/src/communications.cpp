@@ -187,18 +187,19 @@ std::vector<CommunicationField> build_communication_fields(
     return fields;
 }
 
-std::vector<CommunicationField> communication_fields(
-    const GameState& state, PlayerId player, std::uint64_t atTurn, const FastLinkInterference& interference)
+const std::vector<CommunicationField>& communication_fields(
+    const GameState& state, PlayerId player, std::uint64_t atTurn, const FastLinkInterference& interference,
+    std::vector<CommunicationField>& temporary)
 {
     auto* frame = communicationQueries;
-    if (!frame || !frame->enabled || frame->state != &state)
-        return build_communication_fields(state, player, atTurn, interference);
-    const auto key = std::pair{player, atTurn};
-    const auto found = frame->graphs.find(key);
-    if (found != frame->graphs.end()) return found->second;
-    auto fields = build_communication_fields(state, player, atTurn, interference);
-    frame->graphs.emplace(key, fields);
-    return fields;
+    if (frame && frame->enabled && frame->state == &state) {
+        const auto key = std::pair{player, atTurn};
+        const auto found = frame->graphs.find(key);
+        if (found != frame->graphs.end()) return found->second;
+        return frame->graphs.emplace(key, build_communication_fields(state, player, atTurn, interference)).first->second;
+    }
+    temporary = build_communication_fields(state, player, atTurn, interference);
+    return temporary;
 }
 
 bool inside_field(Position position, const CommunicationField& field)
@@ -587,7 +588,8 @@ constexpr double kInterferedSlowLinkReach = 3 * kCommunicationSignalSpeed;
 CommunicationRoute route_with_interference(const GameState& state, PlayerId player, Position position,
     std::uint64_t atTurn, const FastLinkInterference& interference)
 {
-    const auto fields = communication_fields(state, player, atTurn, interference);
+    std::vector<CommunicationField> temporary;
+    const auto& fields = communication_fields(state, player, atTurn, interference, temporary);
     const auto jamDelay = communication_jamming_delay(state, player, position, atTurn);
     const bool sourceJammed = interference.blocks(position);
     const auto slowRoute = [&](Position transmitter, Position receiver, double gap) {
@@ -769,18 +771,30 @@ void record_scan_transmission(GameState& state, const Fleet& fleet, std::uint64_
 {
     record_pulse(state, fleet.owner, fleet.position, turn, SignalChannel::Fast, SignalActivity::ActiveElectronics, fleet.id);
 }
-void record_command_transmission(GameState& state,PlayerId owner,Position target,std::uint64_t turn)
+namespace {
+std::uint32_t dispatch_command_delay(GameState& state, PlayerId owner, Position target, std::uint64_t turn)
 {
-    const auto route=communication_route(state,owner,target,turn);
+    const auto route = communication_route(state, owner, target, turn);
     // Commands originate at the actual connected endpoint, never at their silent receiver.
-    if(std::any_of(state.planets.begin(),state.planets.end(),[&](const auto& p){return p.owner==owner && p.homeworld && total_colony_population(p);}))
-        record_pulse(state,owner,route.receiver,turn,route.channel);
+    if (std::any_of(state.planets.begin(), state.planets.end(), [&](const auto& planet) {
+            return planet.owner == owner && planet.homeworld && total_colony_population(planet);
+        }))
+        record_pulse(state, owner, route.receiver, turn, route.channel);
+    return route.propagationTurns + route.receiverDelay;
 }
+} // namespace
+
+void record_command_transmission(GameState& state, PlayerId owner, Position target, std::uint64_t turn)
+{
+    dispatch_command_delay(state, owner, target, turn);
+}
+
 std::uint64_t dispatch_report_delivery_turn(GameState& state,PlayerId owner,Position source,std::uint64_t turn,FleetId observer)
 {
-    const auto due=fleet_report_delivery_turn(state,owner,source,turn,observer);
-    if(due!=kAwaitingTransmission) record_report_transmission(state,owner,source,turn,observer);
-    return due;
+    if (held_report_source(state, owner, source, turn, observer)) return kAwaitingTransmission;
+    const auto route = communication_route(state, owner, source, turn);
+    detail::record_dispatched_report(state, owner, source, turn, route);
+    return turn + route.propagationTurns + route.receiverDelay;
 }
 
 bool fleet_has_instant_link(const GameState& state, const Fleet& fleet)
@@ -801,35 +815,58 @@ FleetTelemetry confirmed_fleet_telemetry(const GameState& state, const Fleet& fl
     return {};
 }
 
+namespace {
+
+// Reading a timestamp must not copy the route, cargo and ship stacks. Match
+// confirmed_fleet_telemetry for legacy fleets without an explicit manifest.
+std::uint64_t telemetry_turn(const GameState& state, const Fleet& fleet)
+{
+    if (fleet.telemetry.observedTurn) return fleet.telemetry.observedTurn;
+    return fleet_has_instant_link(state, fleet) ? state.turn : 0;
+}
+
+const ReconContact* newer_radar_contact(const GameState& state, const Fleet& fleet, std::uint64_t observed)
+{
+    const auto* player = find_player(state, fleet.owner);
+    if (!player || observed >= state.turn) return nullptr;
+    for (const auto& contact : player->friendlyFleetContacts)
+        if (contact.fleet == fleet.id && !contact.lost && contact.deliveryTurn <= state.turn
+            && contact.lastSeenTurn <= state.turn && contact.lastSeenTurn > observed)
+            return &contact;
+    return nullptr;
+}
+
+Position reported_position(const GameState& state, const Fleet& fleet, const FleetTelemetry& telemetry)
+{
+    if (const auto* contact = newer_radar_contact(state, fleet, telemetry.observedTurn)) return contact->position;
+    const auto age = state.turn > telemetry.observedTurn ? state.turn - telemetry.observedTurn : 0;
+    return project_from_telemetry(telemetry, age);
+}
+
+} // namespace
+
 std::uint64_t fleet_telemetry_age(const GameState& state, const Fleet& fleet)
 {
-    const auto telemetry = confirmed_fleet_telemetry(state, fleet);
-    return state.turn > telemetry.observedTurn ? state.turn - telemetry.observedTurn : 0;
+    const auto observed = telemetry_turn(state, fleet);
+    return state.turn > observed ? state.turn - observed : 0;
 }
 
 Position projected_fleet_position(const GameState& state, const Fleet& fleet)
 {
-    if (const auto contact = fleet_radar_position(state, fleet)) return contact->position;
-    const auto telemetry = confirmed_fleet_telemetry(state, fleet);
-    return project_from_telemetry(telemetry, fleet_telemetry_age(state, fleet));
+    if (fleet.telemetry.observedTurn) return reported_position(state, fleet, fleet.telemetry);
+    return reported_position(state, fleet, confirmed_fleet_telemetry(state, fleet));
 }
 
 std::optional<ReconContact> fleet_radar_position(const GameState& state, const Fleet& fleet)
 {
-    const auto* player = find_player(state, fleet.owner);
-    if (!player) return {};
-    const auto telemetry = confirmed_fleet_telemetry(state, fleet);
-    for (const auto& contact : player->friendlyFleetContacts)
-        if (contact.fleet == fleet.id && !contact.lost && contact.deliveryTurn <= state.turn
-            && contact.lastSeenTurn <= state.turn && contact.lastSeenTurn > telemetry.observedTurn)
-            return contact;
+    if (const auto* contact = newer_radar_contact(state, fleet, telemetry_turn(state, fleet))) return *contact;
     return {};
 }
 
 std::uint64_t fleet_position_age(const GameState& state, const Fleet& fleet)
 {
-    const auto contact = fleet_radar_position(state, fleet);
-    const auto observed = contact ? contact->lastSeenTurn : confirmed_fleet_telemetry(state, fleet).observedTurn;
+    auto observed = telemetry_turn(state, fleet);
+    if (const auto* contact = newer_radar_contact(state, fleet, observed)) observed = contact->lastSeenTurn;
     return state.turn > observed ? state.turn - observed : 0;
 }
 
@@ -859,9 +896,9 @@ Fleet fleet_player_view(const GameState& state, const Fleet& fleet)
             && transit.status != WormholeTransitStatus::PresumedLost)
             return fleet_player_view(state, transit.lastContact);
     }
-    const auto telemetry = confirmed_fleet_telemetry(state, fleet);
+    auto telemetry = confirmed_fleet_telemetry(state, fleet);
     Fleet view = fleet;
-    view.position = projected_fleet_position(state, fleet);
+    view.position = reported_position(state, fleet, telemetry);
     view.destination = telemetry.destination;
     view.warp = telemetry.warp;
     view.fuel = telemetry.fuel;
@@ -893,7 +930,7 @@ Fleet fleet_player_view(const GameState& state, const Fleet& fleet)
     view.orbitalShipyardBirth = false;
     view.pendingCommands.clear();
     view.mobileGate.reset();
-    view.telemetry = telemetry; view.telemetry.probe.surveys.clear();
+    view.telemetry = std::move(telemetry); view.telemetry.probe.surveys.clear();
     view.telemetryInTransit.clear();
     return view;
 }
@@ -998,9 +1035,7 @@ bool submit_fleet_route_command(
         return false;
     }
 
-    record_command_transmission(state,player,fleet->position,state.turn);
-    const auto delivery = state.turn + communication_delay_turns(state, player, fleet->position);
-    const auto delay = delivery - state.turn;
+    const auto delay = dispatch_command_delay(state, player, fleet->position, state.turn);
     if (delay == 0) {
         if (program.clearRoute) cancel_pending_fleet_commands(*fleet);
         return apply_route_program(state, *fleet, program);
@@ -1037,9 +1072,7 @@ bool submit_fleet_task_command(
         if(!recoveryTarget || !sample_observation_received(state,player,recoveryTarget))return false;
     }
 
-    record_command_transmission(state,player,fleet->position,state.turn);
-    const auto delivery = state.turn + communication_delay_turns(state, player, fleet->position);
-    const auto delay = delivery - state.turn;
+    const auto delay = dispatch_command_delay(state, player, fleet->position, state.turn);
     if (delay == 0) return apply_task_program(state, *fleet, task, recoveryTarget);
 
     fleet->processedProgramSequence = previous;
@@ -1064,8 +1097,7 @@ bool submit_battle_plan_command(GameState& state, PlayerId player, FleetId id, F
         sequence = std::max(sequence, pending.sequence);
     if (sequence == std::numeric_limits<std::uint64_t>::max()) return false;
 
-    record_command_transmission(state, player, fleet->position, state.turn);
-    const auto delay = communication_delay_turns(state, player, fleet->position);
+    const auto delay = dispatch_command_delay(state, player, fleet->position, state.turn);
     if (!delay) {
         fleet->battlePlan = plan;
         fleet->appliedBattlePlanSequence = sequence + 1;
@@ -1175,8 +1207,18 @@ void publish_fleet_telemetry(GameState& state, std::uint64_t observationTurn)
         if (const auto* star = planet ? find_star(state, planet->star) : nullptr)
             record_pulse(state, station.owner, star->position, observationTurn, SignalChannel::Fast, SignalActivity::ActiveElectronics);
     }
-    for (auto& fleet : state.fleets) {
-        if (!fleet_can_share_reports(state, fleet, observationTurn)) continue;
+    // Resolve every transmitting fleet against one immutable radio network.
+    // End the scope before appending pulses or changing any manifests.
+    std::vector<std::pair<Fleet*, CommunicationRoute>> transmissions;
+    transmissions.reserve(state.fleets.size());
+    {
+        const CommunicationQueryScope scope(state);
+        for (auto& fleet : state.fleets)
+            if (fleet_can_share_reports(state, fleet, observationTurn))
+                transmissions.emplace_back(&fleet, communication_route(state, fleet.owner, fleet.position, observationTurn));
+    }
+    for (const auto& [sender, route] : transmissions) {
+        auto& fleet = *sender;
         // Active scan/jamming is a real fast-channel emission even when this
         // year's data packet must take the slow route. Communication-only
         // windows leave these emitters off.
@@ -1187,9 +1229,9 @@ void publish_fleet_telemetry(GameState& state, std::uint64_t observationTurn)
             if (fleet_has_scanner(state, fleet) || jammer || fleet_area_jammer_active(state, fleet, observationTurn))
                 record_pulse(state, fleet.owner, fleet.position, observationTurn, SignalChannel::Fast, SignalActivity::ActiveElectronics);
         }
-        record_report_transmission(state,fleet.owner,fleet.position,observationTurn,fleet.id);
+        detail::record_dispatched_report(state, fleet.owner, fleet.position, observationTurn, route);
         const auto snapshot = authoritative_snapshot(state, fleet, observationTurn);
-        const auto delay = communication_delay_turns(state, fleet.owner, fleet.position, observationTurn);
+        const auto delay = route.propagationTurns + route.receiverDelay;
         // A full manifest also carries confirmation of the operations that made
         // it. A later transmission may overtake the original slow report (for
         // example after a gate hop). Follow the entire absorbed lineage, even
