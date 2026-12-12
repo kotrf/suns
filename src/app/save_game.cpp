@@ -3404,10 +3404,15 @@ bool stateContainsStar(const GameState& state, StarId id)
     });
 }
 
-bool stateContainsFleet(const GameState& state, FleetId id)
+bool stateContainsFleet(const GameState& state, PlayerId owner, FleetId id)
 {
-    return std::any_of(state.fleets.begin(), state.fleets.end(), [id](const Fleet& fleet) {
+    if (std::any_of(state.fleets.begin(), state.fleets.end(), [id](const Fleet& fleet) {
         return fleet.id == id;
+    })) return true;
+
+    const auto* player = find_player(state, owner);
+    return player && std::any_of(player->enemyContacts.begin(), player->enemyContacts.end(), [id](const ReconContact& contact) {
+        return contact.fleet == id && !contact.lost && contact.quality != ContactQuality::Probable;
     });
 }
 
@@ -3748,7 +3753,8 @@ bool read_save_game(QIODevice& device, SaveGameData& data, QString& errorMessage
     // UI context is expendable. If a later build removes a selected object,
     // keep the game loadable and simply fall back to a valid map selection.
     if (loaded.selectedStar && !stateContainsStar(loaded.state, *loaded.selectedStar)) loaded.selectedStar.reset();
-    if (loaded.selectedFleet && !stateContainsFleet(loaded.state, *loaded.selectedFleet)) loaded.selectedFleet.reset();
+    if (loaded.selectedFleet && !stateContainsFleet(loaded.state, loaded.pendingOrders.player, *loaded.selectedFleet))
+        loaded.selectedFleet.reset();
 
     data = std::move(loaded);
     return true;
