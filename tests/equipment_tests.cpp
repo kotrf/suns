@@ -16,6 +16,35 @@ GameState equipped_empire()
     return state;
 }
 
+void catalogue_lookup_and_fleet_counts()
+{
+    for (int i = 0; i <= static_cast<int>(kLastShipComponent); ++i) {
+        const auto type = static_cast<C>(i);
+        const auto spec = component_spec(type);
+        assert(spec.type == type && !spec.name.empty());
+        const auto entries = equipment_technologies();
+        const auto found = std::find_if(entries.begin(), entries.end(),
+            [type](const auto& entry) { return entry.component == type; });
+        assert(equipment_technology(type) == (found == entries.end() ? nullptr : &*found));
+    }
+    for (const auto type : {static_cast<C>(-1), static_cast<C>(255)}) {
+        assert(!equipment_technology(type));
+        assert(component_spec(type).type == type && component_spec(type).name.empty());
+    }
+
+    const auto state = make_demo_game();
+    Fleet fleet;
+    const auto first = state.shipDesigns.at(0).id, second = state.shipDesigns.at(1).id;
+    fleet.design = first;
+    assert(fleet_ship_count(fleet) == 1 && fleet_ship_count(fleet, first) == 1);
+    assert(fleet_design(state, fleet) == &state.shipDesigns.front());
+    fleet.ships = {{0, 4}, {first, 0}, {second, 3}, {first, 2}, {second, 5}};
+    assert(fleet_ship_count(fleet) == 10 && fleet_ship_count(fleet, second) == 8);
+    assert(fleet_ship_count(fleet, 0) == 0 && fleet_design(state, fleet) == &state.shipDesigns.at(1));
+    fleet.ships = {{0, 1}, {second, 0}};
+    assert(!fleet_design(state, fleet) && !fleet_ship_count(fleet));
+}
+
 void reference_values_and_legacy()
 {
     assert(equipment_technologies().size() == 123);
@@ -163,6 +192,7 @@ void racial_and_research_gates()
 
 int main()
 {
+    catalogue_lookup_and_fleet_counts();
     reference_values_and_legacy();
     fit_and_production();
     racial_and_research_gates();

@@ -268,7 +268,7 @@ struct PlannedBaseCargoTransfer {
 
 // Replay only valid queued local cargo orders, using the same rules as End
 // Turn, without advancing a year or changing the actual physical state.
-[[nodiscard]] GameState projected_cargo_order_state(const GameState&, const PlayerOrders&,
+[[nodiscard]] GameState projected_cargo_order_state(GameState, const PlayerOrders&,
     std::vector<PlannedBaseCargoTransfer>* deferred = nullptr);
 // Start from the command-boundary projection and preview only co-located
 // mobile-base cargo service, in receipt order. No movement or annual work.

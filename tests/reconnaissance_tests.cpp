@@ -69,6 +69,52 @@ void confidence_hysteresis_and_knowledge()
     for(const auto& d:view.shipDesigns) assert(d.owner==1);
     assert(make_player_view(s,2).state.players.front().pendingEnemyContacts.empty());
 }
+void one_receiver_keeps_dispatched_and_held_contacts_separate()
+{
+    auto s = fixture({420, 0}, {421, 0});
+    auto second = s.fleets.back();
+    second.id = s.nextFleetId++;
+    second.position = {419, 0};
+    s.fleets.push_back(second);
+    auto& receiver = s.fleets.front();
+    receiver.electronics.mode = EmissionMode::Passive;
+    const auto& player = s.players.front();
+    observe_reconnaissance(s, 2);
+    assert(player.pendingEnemyContacts.size() == 2);
+    for (const auto& packet : player.pendingEnemyContacts) {
+        assert(packet.deliveryTurn == kAwaitingTransmission && packet.transmissionFleet == receiver.id);
+    }
+    assert(std::none_of(s.emissions.begin(), s.emissions.end(), [&](const auto& pulse) {
+        return pulse.owner == receiver.owner && pulse.position == receiver.position;
+    }));
+
+    // One contact remains, another is lost. Both new reports use the same
+    // jammed link as this receiver's status, without rewriting the old outbox.
+    receiver.electronics = {};
+    s.shipDesigns.back().components.push_back(C::Jammer50);
+    s.fleets.back().position = {700, 0};
+    const auto route = communication_route(s, 1, receiver.position, 3);
+    assert(route.propagationTurns == 3 && route.receiverDelay == 1);
+    observe_reconnaissance(s, 3);
+    const auto due = 3 + route.propagationTurns + route.receiverDelay;
+    const auto status = std::find_if(player.pendingSensorStatus.begin(), player.pendingSensorStatus.end(),
+        [&](const auto& status) { return status.observedTurn == 3 && status.fleet == receiver.id; });
+    assert(status != player.pendingSensorStatus.end() && status->deliveryTurn == due && !status->transmissionFleet);
+    assert(player.pendingEnemyContacts.size() == 4);
+    for (const auto& packet : player.pendingEnemyContacts) {
+        if (packet.observedTurn == 2) {
+            assert(packet.deliveryTurn == kAwaitingTransmission && packet.transmissionFleet == receiver.id);
+        } else {
+            assert(packet.deliveryTurn == due && !packet.transmissionFleet);
+            assert(packet.lost == (packet.fleet == second.id));
+        }
+    }
+    assert(std::count_if(s.emissions.begin(), s.emissions.end(), [&](const auto& pulse) {
+        return pulse.owner == receiver.owner && pulse.emittedTurn == 3
+            && pulse.position == route.transmitter && pulse.channel == route.channel;
+    }) == 1);
+}
+
 void interference_and_program_windows()
 {
     auto s=fixture({0,0},{20,0}); s.shipDesigns.back().components.push_back(C::Jammer50);
@@ -303,6 +349,7 @@ int main()
 {
     detached_snapshot_survives_both_fleets();
     confidence_hysteresis_and_knowledge();
+    one_receiver_keeps_dispatched_and_held_contacts_separate();
     interference_and_program_windows();
     periodic_scan_and_anonymous_emissions();
     friendly_silence_does_not_hide_a_hull_from_homeworld_radar();

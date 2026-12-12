@@ -98,22 +98,38 @@ void MainWindow::queueMapSelectionRebuild()
     QTimer::singleShot(0, this, [this] {
         mapSelectionRebuildPending_ = false;
         if (shuttingDown_) return;
-        if (renderedPlanningRevision_ != planningRevision_ || renderedFleetSelection_ != selection_.fleet) {
-            rebuildScene(false);
-            return;
-        }
-        // A star selection changes highlights and panels, not the physical map.
-        // Preserve its items as well as the expensive planning projections.
-        const QSignalBlocker blocker(scene_);
-        for (auto* item : scene_->items()) {
-            if (item->data(1).toInt() == kMapItemStar)
-                item->setSelected(selection_.star && item->data(0).toUInt() == *selection_.star);
-        }
-        refreshMapLabels();
-        updateControls(false);
-        refreshProductionQueue();
-        emit routeProgramContextChanged();
+        refreshMapSelection();
     });
+}
+
+void MainWindow::refreshMapSelection()
+{
+    const bool fleetChanged = renderedFleetSelection_ != selection_.fleet;
+    if (renderedPlanningRevision_ != planningRevision_ || (fleetChanged && !selectedFleet())) {
+        rebuildScene(false);
+        return;
+    }
+    // A selection can change the emphasized course and fleet labels. Star
+    // markers, contacts and sensor coverage belong to the unchanged plan.
+    const QSignalBlocker blocker(scene_);
+    for (auto* item : scene_->items()) {
+        const auto kind = item->data(1).toInt();
+        if (kind == kMapItemStar) {
+            item->setSelected(selection_.star && item->data(0).toUInt() == *selection_.star);
+        } else if (fleetChanged && (kind == kMapItemFleet || kind == kMapItemOrbit)) {
+            const bool selected = item->data(2).toList().contains(QVariant::fromValue(*selection_.fleet));
+            item->setSelected(false);
+            if (auto* marker = dynamic_cast<FleetMarkerItem*>(item)) marker->setFleetSelected(selected);
+            if (auto* ring = dynamic_cast<OrbitRingItem*>(item)) ring->setFleetSelected(selected);
+        }
+    }
+    if (fleetChanged) {
+        const auto& planned = fleetPlanningState();
+        auto fleets = planned.fleets;
+        std::sort(fleets.begin(), fleets.end(), [](const auto& a, const auto& b) { return a.id < b.id; });
+        drawFleetCourses(planned, fleets);
+    }
+    finishSceneRefresh();
 }
 
 void MainWindow::rememberMapSelection(int kind, std::uint32_t id)

@@ -215,20 +215,28 @@ template<class T> void readReconEvidence(QDataStream& s,T& x)
     if(!reconEvidenceMatches(x)) markCorrupt(s);
 }
 // An event-only trailing section keeps earlier record layouts intact.
+constexpr quint32 kMaxReconMessageBytes = 64 * 1024 * 1024;
+
 void writeReconMessages(QDataStream& stream,const SaveGameData& save)
 {
     QByteArray payload; QDataStream s(&payload,QIODevice::WriteOnly); s.setVersion(stream.version());
     s << quint32(save.strategicMessages.size());
     for(const auto& e:save.strategicMessages) { s << quint64(e.id); writeReconEvidence(s,e); }
+    if (s.status() != QDataStream::Ok || payload.size() > kMaxReconMessageBytes) {
+        stream.setStatus(QDataStream::WriteFailed);
+        return;
+    }
     stream << quint32(0x5245434Eu) << quint32(payload.size()); stream.writeRawData(payload.data(),payload.size());
 }
 void readReconMessages(QDataStream& stream,SaveGameData& save)
 {
     quint32 magic{},size{},count{}; stream >> magic >> size;
-    if(magic!=0x5245434Eu || size>64*1024*1024) { markCorrupt(stream); return; }
+    if(magic!=0x5245434Eu || size>kMaxReconMessageBytes) { markCorrupt(stream); return; }
     QByteArray bytes(size,'\0'); if(stream.readRawData(bytes.data(),size)!=int(size)) { markCorrupt(stream); return; }
     QDataStream s(bytes); s.setVersion(stream.version());
-    if(!readCount(s,count) || count!=save.strategicMessages.size()) { markCorrupt(stream); return; }
+    // The primary archive has already checked its count before allocating.
+    s >> count;
+    if(s.status()!=QDataStream::Ok || count!=save.strategicMessages.size()) { markCorrupt(stream); return; }
     for(auto& e:save.strategicMessages) { quint64 id{}; s >> id; if(id!=e.id) { markCorrupt(stream); return; } readReconEvidence(s,e); }
     if(s.status()!=QDataStream::Ok || !s.atEnd()) markCorrupt(stream);
 }

@@ -9,7 +9,6 @@
 #include <QComboBox>
 #include <QGraphicsScene>
 #include <QLabel>
-#include <QTimer>
 #include <QToolBar>
 
 #include <algorithm>
@@ -96,15 +95,8 @@ void MainWindow::installMapDisplayModes()
         applyMapDisplayMode();
     });
 
-    connect(scene_, &QGraphicsScene::changed, this, [this](const QList<QRectF>&) {
-        if (shuttingDown_ || mapDisplayApplyPending_) return;
-        mapDisplayApplyPending_ = true;
-        QTimer::singleShot(0, this, [this] {
-            mapDisplayApplyPending_ = false;
-            if (!shuttingDown_) applyMapDisplayMode();
-        });
-    });
-
+    // Rebuilds and stock scale changes explicitly update these overlays.
+    // Hover, selection and route repaint events never change star data.
     applyMapDisplayMode();
 }
 
@@ -122,16 +114,14 @@ void MainWindow::applyMapDisplayMode()
         const auto* star = find_star(received, starId);
         if (!star) continue;
 
-        const bool surveyed = is_surveyed(received, pendingOrders_.player, starId);
-        const auto* planet = find_planet_at_star(received, starId);
-        const auto knownHabitability = planet
-            ? known_planet_habitability(received, pendingOrders_.player, planet->id)
-            : std::optional<std::int32_t>{};
-
+        const auto* planet = mapDisplayMode_ == 0 ? nullptr : find_planet_at_star(received, starId);
         QColor color = spectralColor(star->stellarClass);
         qreal scale = 1.0;
 
         if (mapDisplayMode_ == 1) {
+            const auto knownHabitability = planet
+                ? known_planet_habitability(received, pendingOrders_.player, planet->id)
+                : std::optional<std::int32_t>{};
             scale = 1.15 + 0.25 * std::clamp(knownHabitability.value_or(0), 0, 100) / 100.0;
             color = knownHabitability ? habitabilityColor(*knownHabitability) : QColor("#687381");
             if (planet && knownHabitability && *knownHabitability < 0
@@ -147,7 +137,7 @@ void MainWindow::applyMapDisplayMode()
             const auto knownOwner = planet
                 ? known_planet_owner(received, pendingOrders_.player, planet->id)
                 : std::optional<PlayerId>{};
-            if (!surveyed) {
+            if (!is_surveyed(received, pendingOrders_.player, starId)) {
                 color = QColor("#687381");
                 scale = 0.58;
             } else if (planet && knownOwner && *knownOwner != 0) {

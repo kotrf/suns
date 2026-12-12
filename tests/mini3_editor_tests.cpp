@@ -65,6 +65,14 @@ struct MainWindowTestAccess {
         report.fleet = w.state_.fleets.front().id;
         report.deliveredMinerals = {20, 80, 90};
         w.turnMessages_ = {report};
+        w.rebuildScene();
+        w.refreshTurnMessages();
+        // A remote scan alone does not reveal the host's planet name.
+        assert(!w.turnMessagesList_->currentItem()->text().contains("Target <II>"));
+        assert(!w.turnMessageBody_->toPlainText().contains("Target <II>"));
+        assert(w.turnMessagePlanetFilter_->findText("Target <II> & moons") < 0);
+        set_survey_level(w.state_, 1, planet.star, SurveyLevel::OrbitalSurvey, w.state_.turn);
+        w.rebuildScene();
         w.refreshTurnMessages();
         w.turnMessagesList_->setCurrentRow(0);
         const auto body = w.turnMessageBody_->toPlainText();
@@ -319,7 +327,9 @@ int main(int argc,char** argv) {
     designer.showDesign(templates->currentData().toUInt());assert(name->isReadOnly());assert(designer.findChild<QPushButton*>("saveShipDesign")->isHidden());
     w.installFleetPortraitPolish();MainWindowTestAccess::mixed(w);QApplication::processEvents();
     auto* portrait=w.findChild<QLabel*>("fleetPortrait");assert(portrait);
-    QMouseEvent click(QEvent::MouseButtonRelease,QPointF(portrait->rect().center()),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+    const auto portraitCenter = portrait->rect().center();
+    QMouseEvent click(QEvent::MouseButtonRelease, QPointF(portraitCenter), QPointF(portrait->mapToGlobal(portraitCenter)),
+        Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
     QApplication::sendEvent(portrait,&click);QApplication::processEvents();
     auto* composition=w.findChild<QListWidget*>("fleetCompositionList");assert(composition && composition->count()==2);
     assert(composition->item(0)->text().contains("×2") && composition->item(1)->text().contains("×3"));

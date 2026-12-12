@@ -75,10 +75,40 @@ struct MainWindowTestAccess {
     static void remoteStocks(MainWindow& w)
     {
         w.state_ = make_demo_game(); w.pendingOrders_ = {1, {}};
+        w.pendingDescriptions_.clear();
         auto& p = w.state_.planets[1]; p.owner = 0; p.minerals = {70, 0, 30};
         set_survey_level(w.state_, 1, p.star, SurveyLevel::GeologicalSurvey, w.state_.turn);
         w.state_.turn += 4; p.minerals = {9999, 9999, 9999};
         w.selection_.star = p.star; w.rebuildScene(); w.refreshColonyWorkspace(); w.refreshPlanetPolish();
+    }
+    static void queueInfrastructure(MainWindow& w)
+    {
+        auto* mine = w.findChild<QPushButton*>("queueMineButton");
+        assert(mine && mine->isEnabled() && w.buildFactoryButton_->isEnabled());
+        w.buildFactoryButton_->click();
+        mine->click();
+        const auto& orders = w.pendingOrders_.orders;
+        assert(orders.size() == 2);
+        assert(std::get<QueueProductionOrder>(orders[0]).kind == ProductionKind::Factory);
+        assert(std::get<QueueProductionOrder>(orders[1]).kind == ProductionKind::Mine);
+    }
+    static void remoteColony(MainWindow& w, bool lost)
+    {
+        w.state_ = make_demo_game();
+        w.pendingOrders_ = {1, {}};
+        w.pendingDescriptions_.clear();
+        auto& planet = w.state_.planets[1];
+        w.state_.stars[1].position = {900, 0};
+        planet.owner = 1;
+        planet.population = 100'000;
+        planet.productionQueue = {{ProductionKind::Factory, kFactoryCost}};
+        set_survey_level(w.state_, 1, planet.star, SurveyLevel::GeologicalSurvey, w.state_.turn);
+        planet.productionQueue.clear();
+        w.state_.turn += 4;
+        if (lost) planet.owner = 2; // No newer observation has reached the player.
+        w.selection_.star = planet.star;
+        w.rebuildScene();
+        w.refreshColonyWorkspace();
     }
     static QString radarObservation(MainWindow& w, std::optional<PlanetaryRadarLevel> radar)
     {
@@ -594,6 +624,19 @@ int main(int argc, char** argv)
     settle();
     assert(overview->isVisible() && production->isVisible() && details->isVisible() && fleet->isVisible());
 
+    auto* distance = window.findChild<QLabel*>("selectionDistance");
+    assert(distance);
+    for (const bool lost : {false, true}) {
+        MainWindowTestAccess::remoteColony(window, lost);
+        settle();
+        assert(status->text().contains("Your colony") && status->text().contains("Intel: 4 years old"));
+        assert(planetInfo->text().contains("Planetary intelligence: <b>4 years old</b>"));
+        assert(distance->text().contains("Intel: 4 years old"));
+        assert(queue->topLevelItemCount() == 1); // Same last received queue before and after an unreported loss.
+        MainWindowTestAccess::queueInfrastructure(window);
+        settle();
+        assert(queue->topLevelItemCount() == 3);
+    }
     MainWindowTestAccess::remoteStocks(window);
     settle();
     assert(minerals->topLevelItem(0)->text(1) == "70.0");

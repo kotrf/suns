@@ -21,6 +21,13 @@ OrbitRingItem::OrbitRingItem(StarId star, QColor color, bool selected, QGraphics
     setZValue(2);
 }
 
+void OrbitRingItem::setFleetSelected(bool selected)
+{
+    if (selected_ == selected) return;
+    selected_ = selected;
+    update();
+}
+
 QRectF OrbitRingItem::boundingRect() const { return {-12, -12, 24, 24}; }
 
 QPainterPath OrbitRingItem::shape() const
@@ -60,6 +67,14 @@ FleetMarkerItem::FleetMarkerItem(FleetId fleet, QColor color, bool selected, con
     label_->setPos(8, -7);
     label_->setAcceptedMouseButtons(Qt::NoButton);
     label_->setVisible(selected_);
+}
+
+void FleetMarkerItem::setFleetSelected(bool selected)
+{
+    if (selected_ == selected) return;
+    selected_ = selected;
+    label_->setVisible(selected || isUnderMouse());
+    update();
 }
 
 QRectF FleetMarkerItem::boundingRect() const { return {-8, -8, 16, 16}; }

@@ -156,9 +156,14 @@ std::span<const EquipmentTechnology> equipment_technologies()
 
 const EquipmentTechnology* equipment_technology(ShipComponentType component)
 {
-    for (const auto& entry : equipment_technologies())
-        if (entry.component == component) return &entry;
-    return nullptr;
+    static const auto byType = [] {
+        std::array<const EquipmentTechnology*, static_cast<std::size_t>(kLastShipComponent) + 1> index{};
+        for (const auto& entry : equipment_technologies())
+            index.at(static_cast<std::size_t>(entry.component)) = &entry;
+        return index;
+    }();
+    const auto id = static_cast<std::size_t>(component);
+    return id < byType.size() ? byType[id] : nullptr;
 }
 
 ShipComponentSpec equipment_component_spec(const EquipmentTechnology& entry)

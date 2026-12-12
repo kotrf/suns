@@ -14,7 +14,6 @@
 #include <QDialog>
 
 #include <QColor>
-#include <QGraphicsScene>
 #include <QGroupBox>
 #include <QLabel>
 #include <QLinearGradient>
@@ -419,12 +418,7 @@ void MainWindow::installFleetPortraitPolish()
     refreshTimer->setSingleShot(true);
     refreshTimer->setInterval(0);
     connect(refreshTimer, &QTimer::timeout, this, refresh);
-    connect(scene_, &QGraphicsScene::selectionChanged, this, [this, refreshTimer] {
-        if (!shuttingDown_) refreshTimer->start();
-    });
-    connect(scene_, &QGraphicsScene::changed, this, [this, refreshTimer](const QList<QRectF>&) {
-        if (!shuttingDown_) refreshTimer->start();
-    });
+    connect(this, &MainWindow::controlsChanged, refreshTimer, [refreshTimer] { refreshTimer->start(); });
     refresh();
 }
 

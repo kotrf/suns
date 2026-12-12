@@ -139,7 +139,6 @@ bool MainWindow::queueWormholeApproach(WormholeEndpointId endpoint, bool enter)
     replacePendingFleetMove(fleet->id, knowledge->lastPosition, selectedFleetSuggestedWarpForRouteProgram(), action,
         QString("%1 %2 at last observed coordinates%3").arg(enter ? "Enter WH" : "Approach anomaly").arg(endpoint)
             .arg(enter ? "; uncertain exit, entire fleet at risk" : ""));
-    rebuildScene();
     return true;
 }
 

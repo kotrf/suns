@@ -657,8 +657,19 @@ void observe_fleet_sensor_sweep(
 
 void observe_current_sensor_coverage(GameState& state, std::uint64_t observationTurn, FleetId onlyFleet)
 {
-    struct ColonyScanner { const Planet* planet; Position position; double range; };
-    struct FleetScanner { Fleet* fleet; double range, penetrating; };
+    struct ColonyScanner { const Planet* planet; Position position; double range; std::optional<CommunicationRoute> route{}; };
+    struct FleetScanner { Fleet* fleet; double range, penetrating; std::optional<CommunicationRoute> route{}; };
+    // Several stars can be visible from the same radio. Resolve the path
+    // only on the first reading. The normal report filter still decides
+    // whether anything is emitted, and silent sources keep their outboxes.
+    const auto publish = [&](PlayerId owner, StarId star, FleetId fleet, Position source,
+                             SurveyLevel level, std::optional<CommunicationRoute>& route) {
+        auto reading = read_system_survey(state, owner, star, fleet, observationTurn, level, false);
+        if (!reading) return;
+        if (!route && !held_report_source(state, owner, source, observationTurn, fleet))
+            route = communication_route(state, owner, source, observationTurn);
+        publish_survey_report(state, owner, source, std::move(*reading), route ? &*route : nullptr);
+    };
     const auto factor = [&](PlayerId owner, Position position) {
         return (1 - sensor_interference(state, owner, position, observationTurn)) * medium_active_sensor_factor(state, position);
     };
@@ -678,23 +689,17 @@ void observe_current_sensor_coverage(GameState& state, std::uint64_t observation
         fleets.push_back({&fleet, range * signal, fleet_penetrating_sensor_range(state, fleet) * signal});
     }
     for (const auto& star : state.stars) {
-        for (const auto& scanner : colonies) {
+        for (auto& scanner : colonies) {
             const auto& planet = *scanner.planet;
             if (within_range(scanner.position, star.position, scanner.range)
                 && within_range(scanner.position, star.position,
                     scanner.range * medium_active_path_factor(state, scanner.position, star.position))) {
-                queue_survey_report(
-                    state,
-                    planet.owner,
-                    star.id,
-                    0,
-                    scanner.position,
-                    observationTurn,
-                    star.id == planet.star ? SurveyLevel::GeologicalSurvey : SurveyLevel::SystemScan);
+                publish(planet.owner, star.id, 0, scanner.position,
+                    star.id == planet.star ? SurveyLevel::GeologicalSurvey : SurveyLevel::SystemScan, scanner.route);
             }
         }
 
-        for (const auto& scanner : fleets) {
+        for (auto& scanner : fleets) {
             auto& fleet = *scanner.fleet;
             if (!within_range(fleet.position, star.position, scanner.range)) continue;
             const auto medium=medium_active_path_factor(state,fleet.position,star.position);
@@ -711,8 +716,7 @@ void observe_current_sensor_coverage(GameState& state, std::uint64_t observation
                 }
                 if (!state.mediumObserver && (fleet.probe.configured || probe_capable(state, fleet)))
                     record_probe_survey(fleet, star.id, level, observationTurn);
-                queue_survey_report(
-                    state, fleet.owner, star.id, fleet.id, fleet.position, observationTurn, level);
+                publish(fleet.owner, star.id, fleet.id, fleet.position, level, scanner.route);
             }
         }
     }

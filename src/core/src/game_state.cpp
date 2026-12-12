@@ -20,6 +20,7 @@
 #include "suns/communications.hpp"
 #include "suns/wormholes.hpp"
 #include "star_name_pool.hpp"
+#include "fleet_ratings.hpp"
 
 #include <algorithm>
 #include <array>
@@ -266,8 +267,10 @@ bool colony_has_orbital_service(
 
 const ShipDesign* fleet_design(const GameState& state, const Fleet& fleet)
 {
-    const auto stacks = fleet_ship_stacks(fleet);
-    return stacks.empty() ? nullptr : find_ship_design(state, stacks.front().design);
+    if (fleet.ships.empty()) return fleet.design ? find_ship_design(state, fleet.design) : nullptr;
+    for (const auto& stack : fleet.ships)
+        if (stack.design && stack.count) return find_ship_design(state, stack.design);
+    return nullptr;
 }
 
 std::vector<FleetShipStack> fleet_ship_stacks(const Fleet& fleet)
@@ -288,18 +291,19 @@ std::vector<FleetShipStack> fleet_ship_stacks(const Fleet& fleet)
 
 std::uint32_t fleet_ship_count(const Fleet& fleet)
 {
+    if (fleet.ships.empty()) return fleet.design ? 1 : 0;
     std::uint32_t total = 0;
-    for (const auto& stack : fleet_ship_stacks(fleet)) total += stack.count;
+    for (const auto& stack : fleet.ships) if (stack.design) total += stack.count;
     return total;
 }
 
 std::uint32_t fleet_ship_count(const Fleet& fleet, ShipDesignId design)
 {
-    const auto stacks = fleet_ship_stacks(fleet);
-    const auto stack = std::find_if(stacks.begin(), stacks.end(), [&](const FleetShipStack& candidate) {
-        return candidate.design == design;
-    });
-    return stack == stacks.end() ? 0 : stack->count;
+    if (!design) return 0;
+    if (fleet.ships.empty()) return fleet.design == design ? 1 : 0;
+    std::uint32_t total = 0;
+    for (const auto& stack : fleet.ships) if (stack.design == design) total += stack.count;
+    return total;
 }
 
 void normalize_fleet_composition(Fleet& fleet)
@@ -352,7 +356,7 @@ ShipHullSpec hull_spec(ShipHullType type)
     return {type, "Unknown Hull", 0.0, 0, 0.0, 0.0, 0, 0, 0, {}};
 }
 
-ShipComponentSpec component_spec(ShipComponentType type)
+static ShipComponentSpec build_component_spec(ShipComponentType type)
 {
     if (const auto kind = construction_kit_kind(type); kind != OutpostKind::None) {
         ShipComponentSpec spec;
@@ -542,6 +546,28 @@ ShipComponentSpec component_spec(ShipComponentType type)
     }
 
     return spec;
+}
+
+const ShipComponentSpec& detail::component_ratings(ShipComponentType type)
+{
+    // All balance data are immutable. Resolve each ID through the original
+    // catalogues once, independent of the player, campaign and turn.
+    static const auto catalog = [] {
+        std::array<ShipComponentSpec, static_cast<std::size_t>(kLastShipComponent) + 1> entries;
+        for (std::size_t i = 0; i < entries.size(); ++i)
+            entries[i] = build_component_spec(static_cast<ShipComponentType>(i));
+        return entries;
+    }();
+    const auto index = static_cast<std::size_t>(type);
+    static const ShipComponentSpec unknown{};
+    return index < catalog.size() ? catalog[index] : unknown;
+}
+
+ShipComponentSpec component_spec(ShipComponentType type)
+{
+    if (static_cast<unsigned>(type) > static_cast<unsigned>(kLastShipComponent))
+        return build_component_spec(type);
+    return detail::component_ratings(type);
 }
 
 ShipSlotCategory ship_component_slot_category(ShipComponentType component)
@@ -854,14 +880,14 @@ bool ship_design_available_to_player(
 double ship_design_mass(const ShipDesign& design)
 {
     double mass = hull_spec(design.hull).mass;
-    for (const auto component : design.components) mass += component_spec(component).mass;
+    for (const auto component : design.components) mass += detail::component_ratings(component).mass;
     return mass;
 }
 
 std::uint32_t ship_design_cost(const ShipDesign& design)
 {
     std::uint32_t cost = hull_spec(design.hull).buildCost;
-    for (const auto component : design.components) cost += component_spec(component).buildCost;
+    for (const auto component : design.components) cost += detail::component_ratings(component).buildCost;
     return cost;
 }
 
@@ -889,7 +915,7 @@ double ship_design_ordinary_sensor_range(const ShipDesign& design)
 {
     double fourthPowers = 0.0;
     for (const auto component : design.components) {
-        const auto range = component_spec(component).sensorRange;
+        const auto range = detail::component_ratings(component).sensorRange;
         fourthPowers += range * range * range * range;
     }
     return std::sqrt(std::sqrt(fourthPowers));
@@ -898,7 +924,7 @@ double ship_design_ordinary_sensor_range(const ShipDesign& design)
 double ship_design_communication_range(const ShipDesign& design)
 {
     double range = ship_design_ordinary_sensor_range(design);
-    for (const auto component : design.components) range += component_spec(component).relayRange;
+    for (const auto component : design.components) range += detail::component_ratings(component).relayRange;
     return range;
 }
 
@@ -906,7 +932,7 @@ double ship_design_penetrating_sensor_range(const ShipDesign& design)
 {
     double fourthPowers = 0.0;
     for (const auto component : design.components) {
-        const auto range = component_spec(component).penetratingSensorRange;
+        const auto range = detail::component_ratings(component).penetratingSensorRange;
         fourthPowers += range * range * range * range;
     }
     return std::sqrt(std::sqrt(fourthPowers));
@@ -930,7 +956,7 @@ bool ship_design_can_remote_mine(const ShipDesign& design)
 std::uint8_t ship_design_max_warp(const ShipDesign& design)
 {
     std::uint8_t maxWarp = 0;
-    for (const auto component : design.components) maxWarp = std::max(maxWarp, component_spec(component).maxWarp);
+    for (const auto component : design.components) maxWarp = std::max(maxWarp, detail::component_ratings(component).maxWarp);
     return design.hull == ShipHullType::ExpeditionBase ? std::min<std::uint8_t>(5, maxWarp) : maxWarp;
 }
 
@@ -964,28 +990,28 @@ double ship_design_overdrive_damage(const ShipDesign& design, std::uint8_t warp)
 double ship_design_fuel_capacity(const ShipDesign& design)
 {
     double capacity = hull_spec(design.hull).baseFuelCapacity;
-    for (const auto component : design.components) capacity += component_spec(component).fuelCapacity;
+    for (const auto component : design.components) capacity += detail::component_ratings(component).fuelCapacity;
     return capacity;
 }
 
 double ship_design_cargo_capacity(const ShipDesign& design)
 {
     double capacity = hull_spec(design.hull).baseCargoCapacity;
-    for (const auto component : design.components) capacity += component_spec(component).cargoCapacity;
+    for (const auto component : design.components) capacity += detail::component_ratings(component).cargoCapacity;
     return capacity;
 }
 
 double ship_design_fuel_generation(const ShipDesign& design)
 {
     double generation = hull_spec(design.hull).fuelGenerationPerTurn;
-    for (const auto component : design.components) generation += component_spec(component).fuelGenerationPerTurn;
+    for (const auto component : design.components) generation += detail::component_ratings(component).fuelGenerationPerTurn;
     return generation;
 }
 
 double ship_design_radiation_hazard(const ShipDesign& design)
 {
     double hazard = 0.0;
-    for (const auto component : design.components) hazard += component_spec(component).radiationHazard;
+    for (const auto component : design.components) hazard += detail::component_ratings(component).radiationHazard;
     return hazard;
 }
 
@@ -1135,46 +1161,34 @@ bool fleet_has_scanner(const GameState& state, const Fleet& fleet)
     });
 }
 
+namespace {
+double fleet_range(const GameState& state, const Fleet& fleet, OutpostKind kind,
+    double outpostRange, double (*rating)(const ShipDesign&))
+{
+    if (fleet.outpost != OutpostKind::None && !outpost_online(fleet)) return 0;
+    return std::max(fleet.outpost == kind ? outpostRange : 0.0, detail::best_fleet_rating(state, fleet, rating));
+}
+}
+
 double fleet_sensor_range(const GameState& state, const Fleet& fleet)
 {
-    return std::max(
-        fleet_ordinary_sensor_range(state, fleet),
-        fleet_penetrating_sensor_range(state, fleet));
+    return fleet_range(state, fleet, OutpostKind::SensorArray,
+        std::max(kOutpostSensorRangeLy, kOutpostPenetratingRangeLy), ship_design_sensor_range);
 }
 
 double fleet_ordinary_sensor_range(const GameState& state, const Fleet& fleet)
 {
-    if (fleet.outpost != OutpostKind::None && !outpost_online(fleet)) return 0;
-    double range = fleet.outpost == OutpostKind::SensorArray ? kOutpostSensorRangeLy : 0.0;
-    for (const auto& stack : fleet_ship_stacks(fleet)) {
-        if (const auto* design = find_ship_design(state, stack.design)) {
-            range = std::max(range, ship_design_ordinary_sensor_range(*design));
-        }
-    }
-    return range;
+    return fleet_range(state, fleet, OutpostKind::SensorArray, kOutpostSensorRangeLy, ship_design_ordinary_sensor_range);
 }
 
 double fleet_communication_range(const GameState& state, const Fleet& fleet)
 {
-    if (fleet.outpost != OutpostKind::None && !outpost_online(fleet)) return 0;
-    double range = fleet.outpost == OutpostKind::CommunicationsRelay ? kOutpostRelayRangeLy : 0.0;
-    for (const auto& stack : fleet_ship_stacks(fleet)) {
-        if (const auto* design = find_ship_design(state, stack.design))
-            range = std::max(range, ship_design_communication_range(*design));
-    }
-    return range;
+    return fleet_range(state, fleet, OutpostKind::CommunicationsRelay, kOutpostRelayRangeLy, ship_design_communication_range);
 }
 
 double fleet_penetrating_sensor_range(const GameState& state, const Fleet& fleet)
 {
-    if (fleet.outpost != OutpostKind::None && !outpost_online(fleet)) return 0;
-    double range = fleet.outpost == OutpostKind::SensorArray ? kOutpostPenetratingRangeLy : 0.0;
-    for (const auto& stack : fleet_ship_stacks(fleet)) {
-        if (const auto* design = find_ship_design(state, stack.design)) {
-            range = std::max(range, ship_design_penetrating_sensor_range(*design));
-        }
-    }
-    return range;
+    return fleet_range(state, fleet, OutpostKind::SensorArray, kOutpostPenetratingRangeLy, ship_design_penetrating_sensor_range);
 }
 
 bool fleet_can_colonize(const GameState& state, const Fleet& fleet)
@@ -1533,8 +1547,8 @@ SurveyLevel survey_level(const GameState& state, PlayerId player, StarId star)
 std::optional<std::uint64_t> system_intel_age(
     const GameState& state, PlayerId player, StarId star)
 {
-    const auto* planet = find_planet_at_star(state, star);
-    if (planet && planet->owner == player) return 0;
+    // An owned colony can be many years from the nearest relay. Only a
+    // received observation can refresh its age or reveal a change of owner.
     const auto* knownPlayer = find_player(state, player);
     if (!knownPlayer) return std::nullopt;
     const auto knowledge = std::find_if(
@@ -1542,6 +1556,7 @@ std::optional<std::uint64_t> system_intel_age(
         [star](const SystemSurveyKnowledge& entry) { return entry.star == star; });
     if (knowledge != knownPlayer->surveyKnowledge.end())
         return state.turn > knowledge->observedTurn ? state.turn - knowledge->observedTurn : 0;
+    // Legacy surveys predate explicit observation years.
     if (std::find(knownPlayer->surveyedStars.begin(), knownPlayer->surveyedStars.end(), star)
         != knownPlayer->surveyedStars.end()) return 0;
     return std::nullopt;
@@ -1724,7 +1739,10 @@ std::optional<bool> known_precursor_artifact_hint(
         || survey_level(state, player, planet->star) < SurveyLevel::DeepSurvey) {
         return std::nullopt;
     }
-    return planet->precursorArtifacts.present && !planet->precursorArtifacts.claimed;
+    // Deep surveys establish the presence of structures. They do not supply
+    // updates on another empire's excavation or the reward it collected.
+    return planet->precursorArtifacts.present
+        && (!planet->precursorArtifacts.claimed || known_planet_owner(state, player, planetId) != player);
 }
 
 void set_survey_level(

@@ -200,7 +200,6 @@ bool MainWindow::saveGameToPath(const QString& path)
     save.selectedStar = selection_.star;
     save.selectedFleet = selection_.fleet;
     save.showSensorRanges = showSensorRanges_;
-    save.strategicMessages = sessionMode_ == SessionMode::Host ? campaignMessages_ : turnMessages_;
     save.readStrategicMessageIds.assign(
         readTurnMessageIds_.begin(), readTurnMessageIds_.end());
 

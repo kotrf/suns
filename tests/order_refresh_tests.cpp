@@ -3,6 +3,8 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QEventLoop>
+#include <QDialog>
+#include <QPersistentModelIndex>
 #include <QGraphicsScene>
 #include <QGraphicsItem>
 #include <QPushButton>
@@ -29,6 +31,16 @@ struct MainWindowTestAccess {
     static auto turn(const MainWindow& w) { return w.state_.turn; }
     static void route(MainWindow& w) { w.appendPendingOrder(MoveFleetOrder{w.state_.fleets.front().id,{25,0},5},"Route"); }
     static void research(MainWindow& w) { w.appendPendingOrder(SetResearchAllocationOrder{50}, "Research"); }
+    static void allocation(MainWindow& w, int amount) { w.queueResearchAllocation(amount); }
+    static void split(MainWindow& w)
+    {
+        setup(w);
+        auto& source = w.state_.fleets.front();
+        source.ships = {{kScoutDesignId, 2}};
+        source.telemetry = {};
+        w.rebuildScene();
+        w.appendPendingOrder(SplitFleetOrder{source.id, {{kScoutDesignId, 1}}}, "Split");
+    }
     static void rename(MainWindow& w) { w.appendPendingOrder(RenameFleetOrder{w.state_.fleets.front().id,"Renamed"}, "Rename"); }
     static void reloadSameTurn(MainWindow& w)
     {
@@ -84,6 +96,31 @@ int main(int argc,char** argv)
     MainWindowTestAccess::research(w); settle();
     assert(MainWindowTestAccess::builds(w)==builds);
     assert(MainWindowTestAccess::scene(w).items().contains(marker));
+    w.installResearch();
+    auto* research = w.findChild<QDialog*>("researchDialog");
+    auto* catalog = w.findChild<QTreeWidget*>("technologyCatalog");
+    assert(research && catalog);
+    research->show(); settle();
+    const QPersistentModelIndex first(catalog->model()->index(0, 0));
+    assert(first.isValid());
+    auto* allocation = w.findChild<QSpinBox*>("researchAllocationSpin");
+    assert(allocation && allocation->value() == 50);
+    const auto committed = w.session()->receivedState().players.front().technology.researchAllocationPercent;
+    const auto replacement = committed == 30 ? 40 : 30;
+    MainWindowTestAccess::allocation(w, replacement); settle();
+    assert(!first.isValid());
+    assert(allocation->value() == replacement);
+    assert(w.session()->productionState().players.front().technology.researchAllocationPercent == replacement);
+    MainWindowTestAccess::allocation(w, committed); settle();
+    assert(allocation->value() == committed && MainWindowTestAccess::orderCount(w) == orders + 1);
+    assert(MainWindowTestAccess::builds(w) == builds);
+    assert(MainWindowTestAccess::scene(w).items().contains(marker));
+    assert(marker->data(9001).toString() == QStringLiteral("order-refresh-marker"));
+    const QPersistentModelIndex unchangedResearch(catalog->model()->index(0, 0));
+    assert(w.session()->select({2, 1})); settle();
+    assert(unchangedResearch.isValid());
+    assert(w.session()->select({1, 1})); settle();
+    research->hide();
     MainWindowTestAccess::route(w); settle();
     const auto rows=w.selectedFleetRouteProgramRows();
     const auto summary=w.selectedFleetRouteProgramEstimate();
@@ -109,4 +146,23 @@ int main(int argc,char** argv)
     assert(MainWindowTestAccess::builds(w)==routeBuilds+3);
     assert(MainWindowTestAccess::projection(w).players.front().technology.levels[std::size_t(ResearchField::Propulsion)]
         != before.players.front().technology.levels[std::size_t(ResearchField::Propulsion)]);
+
+    // A detached scout can acquire a course without erasing the orbit markers
+    // produced by its parent's earlier split.
+    MainWindowTestAccess::split(w); settle();
+    const auto ids = w.availableOwnedFleetsForRouteProgram();
+    assert(ids.size() == 2 && w.selectFleetForRouteProgram(ids.back()));
+    settle();
+    QGraphicsItem* retained = nullptr;
+    for (auto* item : w.routeProgramScene()->items())
+        if (item->data(1).toInt() == 1) { retained = item; break; }
+    assert(retained);
+    retained->setData(9001, QStringLiteral("after split"));
+    assert(w.appendCoordinateWaypoint({25, 0}, 5, {})); settle();
+    assert(w.routeProgramScene()->items().contains(retained));
+    assert(retained->data(9001).toString() == QStringLiteral("after split"));
+    assert(w.selectedFleetRouteProgramRows().size() == 1);
+    assert(w.removeSelectedFleetRouteProgramLeg(0)); settle();
+    assert(w.selectedFleetRouteProgramRows().empty());
+    assert(w.availableOwnedFleetsForRouteProgram() == ids);
 }

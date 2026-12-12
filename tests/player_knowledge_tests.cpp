@@ -43,6 +43,34 @@ GameState survey_fixture(Position scoutPosition, Position targetPosition, std::u
     return state;
 }
 
+void one_scanner_sends_multiple_surveys_only_when_new_and_transmitting()
+{
+    auto state = survey_fixture({500, 0}, {510, 0}, 10);
+    state.stars.push_back({3, "Nearby", {490, 0}, StarClass::Yellow});
+    state.planets.push_back({3, 3, "Nearby III", 70, 0, 0, 1, {}});
+    auto& scout = state.fleets.front();
+    scout.electronics = {EmissionMode::RadioSilence, 15};
+    scout.waypointScanTurn = 10;
+    const auto& reports = state.players.front().pendingSurveyReports;
+    observe_current_sensor_coverage(state, 10, scout.id);
+    assert(reports.size() == 2 && state.emissions.empty());
+    for (const auto& report : reports)
+        assert(report.transmissionFleet == scout.id && report.deliveryTurn == kAwaitingTransmission);
+
+    // A fresh observation from a transmitting source supersedes both
+    // unsent readings. A duplicate alone must not create another pulse.
+    scout.electronics = {};
+    const auto route = communication_route(state, 1, scout.position, 11);
+    observe_current_sensor_coverage(state, 11, scout.id);
+    assert(reports.size() == 2 && state.emissions.size() == 1);
+    assert(state.emissions.front().position == route.transmitter && state.emissions.front().channel == route.channel);
+    for (const auto& report : reports)
+        assert(!report.transmissionFleet && report.deliveryTurn == 11 + route.propagationTurns + route.receiverDelay);
+    state.emissions.clear();
+    observe_current_sensor_coverage(state, 11, scout.id);
+    assert(reports.size() == 2 && state.emissions.empty());
+}
+
 void ordinary_scanner_reports_system_contact_without_planet_data()
 {
     const auto initial = survey_fixture({200.0, 0.0}, {250.0, 0.0});
@@ -961,6 +989,7 @@ int main()
         assert(intel.level == SurveyLevel::DeepSurvey && intel.planetSnapshot->environment);
         assert(intel.observedTurn == 4 && known_planet_habitability(state, 1, 2) == 82);
     }
+    one_scanner_sends_multiple_surveys_only_when_new_and_transmitting();
     ordinary_scanner_reports_system_contact_without_planet_data();
     penetrating_scanner_estimates_planet_during_a_connected_flyby();
     remote_geology_uses_the_actual_flyby_and_delivers_coarse_evidence();

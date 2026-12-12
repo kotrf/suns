@@ -72,7 +72,7 @@ void MainWindow::installExoticMaterials()
         auto known = plan(state_, pendingOrders_);
         const TransferXenocrystalOrder order{endpoint(from->currentData().toULongLong()), endpoint(to->currentData().toULongLong()), std::uint32_t(amount->value())};
         if (!preview_xenocrystal_transfer(known, pendingOrders_.player, order, &pendingOrders_)) return;
-        appendPendingOrder(order, "Transfer xenocrystals"); rebuildScene();
+        appendPendingOrder(order, "Transfer xenocrystals");
     });
     const auto voyage = [=, this](int kind) {
         const auto* row = tree->currentItem(); if (!row) return;
@@ -93,7 +93,6 @@ void MainWindow::installExoticMaterials()
             order.queuedWaypoints.push_back(unload);
         }
         appendPendingOrder(order, kind == 0 ? "Deep survey xenocrystal prospect" : kind == 1 ? "Remote mine xenocrystals" : "Collect and deliver xenocrystals");
-        rebuildScene();
     };
     connect(survey, &QPushButton::clicked, this, [voyage] { voyage(0); });
     connect(mine, &QPushButton::clicked, this, [voyage] { voyage(1); });
@@ -105,7 +104,7 @@ void MainWindow::installExoticMaterials()
         if (!p || p->owner != pendingOrders_.player) return;
         if (action == ResonanceAction::Dismantle && QMessageBox::question(this, "Dismantle resonance laboratory",
             "Destroy the laboratory and all paid work, minerals and xenocrystals without a refund?") != QMessageBox::Yes) return;
-        appendPendingOrder(SetResonanceLaboratoryOrder{id, action, !p->resonanceLab.active}, "Control resonance laboratory"); rebuildScene();
+        appendPendingOrder(SetResonanceLaboratoryOrder{id, action, !p->resonanceLab.active}, "Control resonance laboratory");
     };
     connect(start, &QPushButton::clicked, this, [project] { project(ResonanceAction::StartOrResume); });
     connect(pause, &QPushButton::clicked, this, [project] { project(ResonanceAction::Pause); });
@@ -119,7 +118,7 @@ void MainWindow::refreshExoticMaterials()
     auto* tree = findChild<QTreeWidget*>("exoticInventory"); if (!tree || !find_player(state_, pendingOrders_.player)) return;
     const auto selected = tree->currentItem() ? tree->currentItem()->data(0, Qt::UserRole).toULongLong() : 0;
     const QSignalBlocker block(tree); tree->clear();
-    const auto known = planned_production_state(receivedPlayerState(), pendingOrders_);
+    const auto& known = session_->productionState();
     for (const auto& p : known.planets) {
         const auto observation = known_xenocrystal(known, pendingOrders_.player, p.id);
         auto* row = new QTreeWidgetItem(tree); row->setData(0, Qt::UserRole, QVariant::fromValue(key({p.id, 0})));
@@ -166,11 +165,11 @@ void MainWindow::refreshExoticMaterials()
 void MainWindow::refreshExoticMaterialControls()
 {
     auto* tree = findChild<QTreeWidget*>("exoticInventory"); if (!tree) return;
-    auto known = planned_production_state(receivedPlayerState(), pendingOrders_);
+    auto trial = session_->productionState();
     auto* from = findChild<QComboBox*>("exoticTransferSource"); auto* to = findChild<QComboBox*>("exoticTransferDestination");
-    findChild<QPushButton*>("transferXenocrystal")->setEnabled(preview_xenocrystal_transfer(known, pendingOrders_.player,
+    findChild<QPushButton*>("transferXenocrystal")->setEnabled(preview_xenocrystal_transfer(trial, pendingOrders_.player,
         {endpoint(from->currentData().toULongLong()), endpoint(to->currentData().toULongLong()), std::uint32_t(findChild<QSpinBox*>("exoticTransferAmount")->value())}, &pendingOrders_));
-    known = planned_production_state(receivedPlayerState(), pendingOrders_);
+    const auto& known = session_->productionState();
     const auto place = tree->currentItem() ? endpoint(tree->currentItem()->data(0, Qt::UserRole).toULongLong()) : CargoTransferEndpoint{};
     const auto* p = find_planet(known, place.planet);
     const auto f = std::find_if(known.fleets.begin(), known.fleets.end(), [&](const auto& f) { return f.id == findChild<QComboBox*>("exoticExpeditionFleet")->currentData().toUInt(); });

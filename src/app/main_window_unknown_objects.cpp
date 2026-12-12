@@ -118,7 +118,7 @@ bool MainWindow::queueUnknownObjectApproach(UnknownObjectId id,bool study)
     const auto point=object_approach_position(*x,state_.turn,fleet->position,warp);
     replacePendingFleetMove(fleet->id,point,warp,action,
         QString("%1 object X%2 at %3").arg(study?"Study":"Approach").arg(id).arg(x->velocity?"estimated intercept":"reported coordinates"));
-    rebuildScene(); return true;
+    return true;
 }
 void MainWindow::renderKnownUnknownObjects()
 {

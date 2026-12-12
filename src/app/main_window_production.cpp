@@ -92,7 +92,7 @@ QString productionItemName(const GameState& state, const ProductionItem& item)
 
 std::vector<ProductionItem> MainWindow::plannedProductionQueue(const Planet& planet) const
 {
-    const auto planned = planned_production_state(receivedPlayerState(), pendingOrders_);
+    const auto& planned = session_->productionState();
     const auto found = std::find_if(planned.planets.begin(), planned.planets.end(),
         [&](const auto& candidate) { return candidate.id == planet.id; });
     return found == planned.planets.end() ? std::vector<ProductionItem>{} : found->productionQueue;
@@ -341,13 +341,12 @@ void MainWindow::refreshProductionQueue()
 
     productionQueuePlanet_ = planet->id;
     productionControls_.friendlyColony = true;
-    const auto received = receivedPlayerState();
-    const auto forecastState = planned_production_state(received, pendingOrders_);
-    const auto* beforeCargo = find_planet(received, planet->id);
-    const auto firstTurnMining = beforeCargo ? projected_mineral_mining(received, *beforeCargo) : MineralCargo{};
+    const auto& received = receivedPlayerState();
+    const auto& forecastState = session_->productionState();
+    const auto firstTurnMining = projected_mineral_mining(received, *planet);
     const auto projectedPlanet = std::find_if(forecastState.planets.begin(), forecastState.planets.end(),
         [planet](const auto& candidate) { return candidate.id == planet->id; });
-    const auto queue = projectedPlanet->productionQueue;
+    const auto& queue = projectedPlanet->productionQueue;
     const auto forecastPlayerIt = std::find_if(
         forecastState.players.begin(), forecastState.players.end(), [this](const Player& player) {
             return player.id == pendingOrders_.player;
@@ -387,7 +386,7 @@ void MainWindow::refreshProductionQueue()
     const auto output = nativeSupport ? nativeSupport->output
         : net_colony_output(forecastState,*projectedPlanet,firstTurnMining);
     const auto guaranteedResearch = colony_research_allocation(forecastState, *projectedPlanet, output);
-    const auto* knownStation = known_orbital_station(state_, planet->owner, planet->id);
+    const auto* knownStation = known_orbital_station(received, planet->owner, planet->id);
     bool shipyardAvailable = knownStation && orbital_station_has_module(*knownStation, OrbitalStationModule::Shipyard);
     // One bounded pass at today's rate/stocks; do not resolve future years in UI.
     const auto estimates = simple_production_estimates(forecastState, *projectedPlanet, queue,
@@ -433,7 +432,7 @@ void MainWindow::refreshProductionQueue()
     if(planet->warDamage.contamination || planet->warDamage.lastCleanupTurn)
         productionQueueSummary_->setText(productionQueueSummary_->text()
             + QString("<br>Contamination: %1/100; Hab penalty: %2 points. Natural decay: 2/year (%3 years to clear without new attacks).<br>Cleanup unit: up to 10 points for 6 resources and B/G 1/1 kt. Competes with ordinary construction.")
-                .arg(planet->warDamage.contamination).arg(contamination_habitability_penalty(state_,pendingOrders_.player,*planet))
+                .arg(planet->warDamage.contamination).arg(contamination_habitability_penalty(received,pendingOrders_.player,*planet))
                 .arg((planet->warDamage.contamination+1)/2));
     const auto fullSummary = productionQueueSummary_->text();
     if (auto* details = findChild<QLabel*>("productionExtendedSummary")) details->setText(fullSummary);
@@ -545,7 +544,7 @@ void MainWindow::removeSelectedProductionItem()
     appendPendingOrder(
         cancel,
         QString("Cancel %1 at %2")
-            .arg(productionItemName(planned_ship_design_state(state_, pendingOrders_), queue[row]))
+            .arg(productionItemName(session_->productionState(), queue[row]))
             .arg(QString::fromStdString(planet->name)));
     refreshProductionQueue();
 }
