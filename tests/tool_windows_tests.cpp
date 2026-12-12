@@ -19,6 +19,7 @@
 #include <QSettings>
 #include <QSpinBox>
 #include <QTemporaryDir>
+#include <QTextBrowser>
 #include <QTimer>
 #include <QToolBar>
 #include <QTreeWidget>
@@ -38,6 +39,47 @@ struct MainWindowTestAccess {
     static void deliverReports(MainWindow& w, const std::vector<GameEvent>& reports)
     {
         w.appendTurnMessages(reports);
+    }
+    static void advanceReportYear(MainWindow& w, const std::vector<GameEvent>& reports)
+    {
+        ++w.state_.turn;
+        w.appendTurnMessages(reports);
+    }
+    static void delayedFleetLossReport(MainWindow& w)
+    {
+        w.state_ = make_demo_game();
+        w.pendingOrders_ = {1, {}};
+        w.selection_ = {1, 1};
+        auto last = w.state_.fleets.front();
+        last.id = w.state_.nextFleetId++;
+        last.name = "Distant courier";
+        last.position = last.telemetry.position = {600, 0};
+        // The host has removed the fleet. Its last contact remains in the
+        // player's received state until a later battle report arrives.
+        w.state_.pendingFleetLossContacts.push_back({last, w.state_.turn + 2});
+        w.rebuildScene();
+        GameEvent arrival;
+        arrival.id = 7001;
+        arrival.fleet = last.id;
+        arrival.recipient = last.owner;
+        arrival.kind = GameEventKind::FleetArrived;
+        arrival.turn = arrival.observedTurn = w.state_.turn;
+        arrival.star = 2;
+        w.appendTurnMessages({arrival});
+        const auto name = QString::fromStdString(last.name);
+        assert(w.turnMessagesList_->currentItem()->text().contains(name));
+        assert(w.turnMessageBody_->toPlainText().contains(name));
+        assert(w.selection_.fleet == 1);
+        w.turnMessageShowOnMapButton_->click();
+        assert(w.selection_.fleet == last.id);
+
+        w.state_.turn += 2;
+        w.rebuildScene();
+        w.refreshTurnMessages();
+        assert(!w.turnMessagesList_->currentItem()->text().contains(name));
+        assert(!w.turnMessageBody_->toPlainText().contains(name));
+        w.turnMessageShowOnMapButton_->click();
+        assert(w.selection_.fleet == 1 && w.selection_.star == arrival.star);
     }
     static std::uint64_t latestHistoryTurn(const MainWindow& w)
     {
@@ -78,6 +120,71 @@ static void installWorkspace(suns::MainWindow& window)
     window.installPanelLayoutFixes();
 }
 
+static void reportHistory()
+{
+    using namespace suns;
+    int edits = 0;
+    MainWindow window;
+    window.installTurnMessages();
+    auto* age = window.findChild<QComboBox*>("turnMessageAgeFilter");
+    auto* list = window.findChild<QListWidget*>("turnMessagesList");
+    auto* dock = window.findChild<QDockWidget*>("turnMessagesDock");
+    auto* body = window.findChild<QTextBrowser*>("turnMessageBody");
+    auto* summary = window.findChild<QLabel*>("turnMessagesSummary");
+    age->setCurrentIndex(age->findData(1));
+
+    // Inserting a batch should not notify Qt of each individual role change.
+    QObject::connect(list->model(), &QAbstractItemModel::dataChanged, &window, [&] { ++edits; });
+    GameEvent event;
+    event.turn = event.observedTurn = window.session()->state().turn;
+    event.recipient = window.session()->pendingOrders().player;
+    event.kind = GameEventKind::SystemSurveyed;
+    const auto colony = MainWindowTestAccess::firstColony(window);
+    event.star = find_planet(window.session()->state(), colony)->star;
+    std::vector<GameEvent> batch;
+    for (int i = 1; i <= 1000; ++i) {
+        event.id = i;
+        batch.push_back(event);
+    }
+    batch.push_back(event);
+    MainWindowTestAccess::deliverReports(window, batch);
+    assert(edits < 10);
+    assert(list->uniformItemSizes());
+    assert(list->item(0)->toolTip().contains(list->item(0)->text().toHtmlEscaped()));
+    assert(list->count() == 1000 && summary->text().contains("1000 unread"));
+    list->setCurrentRow(24);
+    assert(summary->text().contains("999 unread"));
+    const auto selected = list->currentItem()->data(Qt::UserRole + 1);
+    event.id = 1001;
+    MainWindowTestAccess::deliverReports(window, {batch.front(), event});
+    assert(list->count() == 1001 && list->currentItem()->data(Qt::UserRole + 1) == selected);
+    assert(!list->currentItem()->font().bold() && summary->text().contains("1000 unread"));
+    auto* planet = window.findChild<QComboBox*>("turnMessagePlanetFilter");
+    assert(planet->count() == 2);
+    planet->setCurrentIndex(1);
+    assert(list->count() == 1001 && list->currentItem()->data(Qt::UserRole + 1) == selected);
+
+    // A quiet year expires old reports without reopening a hidden dock.
+    dock->hide();
+    MainWindowTestAccess::advanceReportYear(window, {});
+    assert(list->count() == 0 && body->toPlainText().isEmpty() && dock->isHidden());
+    age->setCurrentIndex(age->findData(0));
+    assert(list->count() == 1001 && summary->text().contains("1000 unread"));
+    age->setCurrentIndex(age->findData(1));
+    event.id = 1002;
+    ++event.turn;
+    MainWindowTestAccess::deliverReports(window, {event});
+    assert(list->count() == 1);
+    dock->hide();
+    ++event.recipient;
+    ++event.id;
+    ++event.turn;
+    MainWindowTestAccess::advanceReportYear(window, {event});
+    assert(list->count() == 0 && dock->isHidden());
+    age->setCurrentIndex(age->findData(0));
+    assert(list->count() == 1002);
+}
+
 int main(int argc, char** argv)
 {
     using namespace suns;
@@ -85,6 +192,12 @@ int main(int argc, char** argv)
     QTemporaryDir settingsDir;
     assert(settingsDir.isValid());
     QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, settingsDir.path());
+    reportHistory();
+    {
+        MainWindow reports;
+        reports.installTurnMessages();
+        MainWindowTestAccess::delayedFleetLossReport(reports);
+    }
     {
         // Reproduce a saved layout with History floating and a hidden colony
         // panel. The new workspace must not restore either old arrangement.
