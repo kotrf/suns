@@ -52,6 +52,10 @@ constexpr quint32 kTurnOrderFormatVersion = 64;
 constexpr quint32 kNetworkDraftOrderFormatVersion = 65;
 constexpr quint32 kOldestSupportedTurnOrderFormatVersion = 1;
 constexpr quint32 kMaxCollectionItems = 100000;
+// A host keeps delivered messages for every empire across all years. The
+// archive and read marks can outgrow the per-collection limit in an ordinary
+// campaign. Keep the same bounded count on both sides of the existing format.
+constexpr quint32 kMaxArchiveItems = 1'000'000;
 thread_local quint32 gReadSaveFormatVersion = kSaveFormatVersion;
 
 quint8 newestEngineeringKind()
@@ -1243,6 +1247,32 @@ void readGameEvent(QDataStream& stream, GameEvent& value)
     }
 }
 
+bool readArchiveCount(QDataStream& stream, quint32& count, qint64 minimumItemBytes)
+{
+    stream >> count;
+    // A short file must not reserve a large array of GameEvent objects.
+    if (stream.status() != QDataStream::Ok || count > kMaxArchiveItems
+        || (!stream.device()->isSequential() && stream.device()->bytesAvailable() < count * minimumItemBytes)) {
+        markCorrupt(stream);
+        return false;
+    }
+    return true;
+}
+
+bool readMessageArchive(QDataStream& stream, std::vector<GameEvent>& events)
+{
+    // Even v26 had IDs, dates, position, quantity and event tags (70 bytes).
+    quint32 count{};
+    if (!readArchiveCount(stream, count, 70)) return false;
+    events.clear();
+    events.reserve(count);
+    for (quint32 index = 0; index < count; ++index) {
+        readGameEvent(stream, events.emplace_back());
+        if (stream.status() != QDataStream::Ok) return false;
+    }
+    return true;
+}
+
 void writeMessageIds(QDataStream& stream, const std::vector<std::uint64_t>& ids)
 {
     stream << static_cast<quint32>(ids.size());
@@ -1252,12 +1282,13 @@ void writeMessageIds(QDataStream& stream, const std::vector<std::uint64_t>& ids)
 void readMessageIds(QDataStream& stream, std::vector<std::uint64_t>& ids)
 {
     quint32 count{};
-    if (!readCount(stream, count)) return;
+    if (!readArchiveCount(stream, count, sizeof(quint64))) return;
     ids.clear();
     ids.reserve(count);
     for (quint32 index = 0; index < count; ++index) {
         quint64 id{};
         stream >> id;
+        if (stream.status() != QDataStream::Ok) return;
         ids.push_back(static_cast<std::uint64_t>(id));
     }
 }
@@ -3416,6 +3447,10 @@ bool stateContainsFleet(const GameState& state, FleetId id)
 bool write_save_game(QIODevice& device, const SaveGameData& data, QString& errorMessage)
 {
     errorMessage.clear();
+    if (data.strategicMessages.size() > kMaxArchiveItems || data.readStrategicMessageIds.size() > kMaxArchiveItems) {
+        errorMessage = QString("The strategic message archive exceeds the save limit of %1 entries.").arg(kMaxArchiveItems);
+        return false;
+    }
     if (data.campaignId == 0 || data.turnToken == 0) {
         errorMessage = "Save game is missing its turn-exchange identity.";
         return false;
@@ -3538,7 +3573,7 @@ bool read_save_game(QIODevice& device, SaveGameData& data, QString& errorMessage
     if (showSensors > 1) markCorrupt(stream);
     loaded.showSensorRanges = showSensors != 0;
     if (version >= 26) {
-        if (!readVector(stream, loaded.strategicMessages, readGameEvent)) {
+        if (!readMessageArchive(stream, loaded.strategicMessages)) {
             errorMessage = "The strategic message archive is damaged.";
             return false;
         }
@@ -3944,6 +3979,9 @@ SaveGameData make_player_turn(const SaveGameData& host, PlayerId player)
     packet.galaxyConfig.seed = 0;
     packet.state = make_player_view(host.state, player).state;
     packet.pendingOrders = {player, {}};
+    // Avoid repeatedly relocating a growing archive of large event records.
+    packet.strategicMessages.reserve(std::count_if(host.strategicMessages.begin(), host.strategicMessages.end(),
+        [player](const GameEvent& event) { return event.recipient == player; }));
     for (const auto& event : host.strategicMessages)
         if (event.recipient == player) packet.strategicMessages.push_back(event);
     for (const auto& fleet : packet.state.fleets) if (fleet.owner == player) {
