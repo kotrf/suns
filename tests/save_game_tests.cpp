@@ -16,6 +16,7 @@
 #include "suns/strategic_operations.hpp"
 #include "suns/deep_space.hpp"
 
+#include <QBuffer>
 #include <QByteArray>
 #include <QDataStream>
 #include <QFile>
@@ -2859,8 +2860,102 @@ void scheduled_gate_routes_round_trip_pending_packets_and_private_evidence()
     assert(!write_turn_order_file(ordersPath,invalid,error));
 }
 
+void remote_production_warning_state_stays_on_the_host()
+{
+    SaveGameData host;
+    host.mode = SessionMode::Host;
+    host.campaignId = 42;
+    host.turnToken = 17;
+    host.playerTokens = {{1, 17}};
+    host.pendingOrders.player = 1;
+    auto& state = host.state;
+    state = make_demo_game();
+    state.fleets.clear();
+    state.stars[0].position = {900, 0};
+    state.planets[0].homeworld = false;
+    state.stars[1].position = {0, 0};
+    state.planets[1].owner = 1;
+    state.planets[1].population = 1'000'000;
+    state.planets[1].homeworld = true;
+    state.planets[1].radar = PlanetaryRadarLevel::Full;
+    set_survey_level(state, 1, 1, SurveyLevel::DeepSurvey, state.turn);
+    ++state.turn;
+    assert(communication_delay_turns(state, 1, state.stars[0].position) > 0);
+    QString error;
+    const auto packet = [&] {
+        QBuffer bytes;
+        assert(bytes.open(QIODevice::WriteOnly));
+        assert(write_save_game(bytes, make_player_turn(host, 1), error));
+        return bytes.data();
+    };
+    const auto received = packet();
+    auto& remote = state.planets[0];
+    remote.productionWaitingForMinerals = true;
+    assert(packet() == received);
+    remote.productionWaitingForMinerals = false;
+    remote.productionWaitingForShipyard = true;
+    assert(packet() == received);
+    QBuffer bytes;
+    assert(bytes.open(QIODevice::ReadWrite));
+    assert(write_save_game(bytes, host, error));
+    assert(bytes.seek(0));
+    SaveGameData resumed;
+    assert(read_save_game(bytes, resumed, error));
+    assert(resumed.state.planets[0].productionWaitingForShipyard);
+}
+
+void long_campaign_archive_round_trips_and_failed_replacement_keeps_the_save()
+{
+    QTemporaryDir directory;
+    assert(directory.isValid());
+    const auto path = directory.filePath("archive.suns");
+    QString error;
+    constexpr std::size_t count = 100'001;
+    {
+        SaveGameData host;
+        host.mode = SessionMode::Host;
+        host.state = make_demo_game();
+        host.campaignId = 42;
+        host.pendingOrders.player = 1;
+        auto tokens = new_turn_exchange_tokens(host.state, host.mode, host.pendingOrders.player);
+        host.playerTokens = std::move(tokens.players);
+        host.turnToken = tokens.local;
+        host.strategicMessages.resize(count);
+        host.readStrategicMessageIds.reserve(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            auto& event = host.strategicMessages[i];
+            event.id = i + 1;
+            event.recipient = 1;
+            event.turn = event.observedTurn = 1;
+            host.readStrategicMessageIds.push_back(event.id);
+        }
+        auto& last = host.strategicMessages.back();
+        last.kind = GameEventKind::EmissionDetected;
+        last.emission = EmissionObservation{1, SignalChannel::Slow};
+        assert(write_save_game_file(path, host, error));
+
+        // A declined replacement must leave the last playable year on disk.
+        host.strategicMessages.clear();
+        host.readStrategicMessageIds.resize(1'000'001);
+        assert(!write_save_game_file(path, host, error));
+        assert(!error.isEmpty());
+    }
+    SaveGameData loaded;
+    assert(read_save_game_file(path, loaded, error));
+    assert(loaded.strategicMessages.size() == count);
+    assert(loaded.readStrategicMessageIds.size() == count);
+    for (std::size_t i = 0; i < count; ++i) {
+        assert(loaded.strategicMessages[i].id == i + 1);
+        assert(loaded.readStrategicMessageIds[i] == i + 1);
+    }
+    assert(loaded.strategicMessages.back().emission);
+    assert(loaded.strategicMessages.back().emission->channel == SignalChannel::Slow);
+}
+
 int main()
 {
+    remote_production_warning_state_stays_on_the_host();
+    long_campaign_archive_round_trips_and_failed_replacement_keeps_the_save();
     scheduled_gate_routes_round_trip_pending_packets_and_private_evidence();
     legacy_conquest_with_surviving_station_round_trips();
     blocked_landing_packets_and_messages_round_trip();

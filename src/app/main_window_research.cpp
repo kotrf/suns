@@ -81,7 +81,7 @@ void MainWindow::installResearch()
 
     researchDialog_ = new ResearchDialog(this, Qt::Window | Qt::WindowTitleHint
         | Qt::WindowSystemMenuHint | Qt::WindowMinMaxButtonsHint | Qt::WindowCloseButtonHint,
-        [this] { refreshResearchPanel(); });
+        [this] { refreshResearchPanel(false); });
     researchDialog_->setObjectName("researchDialog");
     researchDialog_->setWindowTitle("Suns! — Empire Research");
     researchDialog_->setModal(false);
@@ -233,7 +233,7 @@ void MainWindow::installResearch()
 void MainWindow::openResearchDialog()
 {
     installResearch();
-    if (researchDialog_->isVisible()) refreshResearchPanel();
+    if (researchDialog_->isVisible()) refreshResearchPanel(false);
     if (researchDialog_->isMinimized())
         researchDialog_->setWindowState(researchDialog_->windowState() & ~Qt::WindowMinimized);
     researchDialog_->show();
@@ -241,12 +241,14 @@ void MainWindow::openResearchDialog()
     researchDialog_->activateWindow();
 }
 
-void MainWindow::refreshResearchPanel()
+void MainWindow::refreshResearchPanel(bool refreshReceivedState)
 {
     if (!researchDialog_) return;
     if (!find_player(state_, pendingOrders_.player)) return;
-    const auto received = make_player_view(state_, pendingOrders_.player).state;
-    const auto planned = planned_production_state(received, pendingOrders_);
+    if (refreshReceivedState) receivedPlayerState_.reset();
+    const auto& received = receivedPlayerState();
+    const auto& planned = session_->productionState();
+    researchPanelRevision_ = planningRevision_;
     const auto* player = find_player(planned, pendingOrders_.player);
     if (!player) return;
 
@@ -428,7 +430,7 @@ void MainWindow::refreshResearchPanel()
 void MainWindow::queueResearchAllocation(int percent)
 {
     const auto refreshHiddenEditor = qScopeGuard([this] {
-        if (researchDialog_ && !researchDialog_->isVisible()) refreshResearchPanel();
+        if (researchDialog_ && !researchDialog_->isVisible()) refreshResearchPanel(false);
     });
     const auto* player = find_player(state_, pendingOrders_.player);
     if (!player || percent < 0 || percent > 100) return;
@@ -442,7 +444,7 @@ void MainWindow::queueResearchAllocation(int percent)
         const auto index = static_cast<int>(std::distance(pendingOrders_.orders.begin(), pending));
         pendingOrders_.orders.erase(pending);
         pendingDescriptions_.removeAt(index);
-        rebuildScene();
+        refreshAfterPanelEdit();
         statusBar()->showMessage("Research allocation reverted to the committed value");
         return;
     }
@@ -452,7 +454,7 @@ void MainWindow::queueResearchAllocation(int percent)
         const auto index = static_cast<int>(std::distance(pendingOrders_.orders.begin(), pending));
         *pending = SetResearchAllocationOrder{static_cast<std::uint8_t>(percent)};
         pendingDescriptions_[index] = description;
-        rebuildScene();
+        refreshAfterPanelEdit();
         statusBar()->showMessage(description);
         return;
     }
@@ -462,7 +464,7 @@ void MainWindow::queueResearchAllocation(int percent)
 void MainWindow::queueResearchPlan()
 {
     const auto refreshHiddenEditor = qScopeGuard([this] {
-        if (researchDialog_ && !researchDialog_->isVisible()) refreshResearchPanel();
+        if (researchDialog_ && !researchDialog_->isVisible()) refreshResearchPanel(false);
     });
     const auto* player = find_player(state_, pendingOrders_.player);
     if (!player || !researchPlanTree_) return;
@@ -489,7 +491,7 @@ void MainWindow::queueResearchPlan()
         const auto index = static_cast<int>(std::distance(pendingOrders_.orders.begin(), pendingPlan));
         pendingOrders_.orders.erase(pendingPlan);
         pendingDescriptions_.removeAt(index);
-        rebuildScene();
+        refreshAfterPanelEdit();
         statusBar()->showMessage("Research plan reverted to the current committed queue");
         return;
     }
@@ -506,7 +508,7 @@ void MainWindow::queueResearchPlan()
         const auto index = static_cast<int>(std::distance(pendingOrders_.orders.begin(), pendingPlan));
         *pendingPlan = SetResearchPlanOrder{focus, queuedFocuses, active};
         pendingDescriptions_[index] = description;
-        rebuildScene();
+        refreshAfterPanelEdit();
         statusBar()->showMessage(description);
         return;
     }

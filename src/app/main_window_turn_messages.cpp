@@ -35,6 +35,8 @@
 
 #include <algorithm>
 #include <set>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace suns {
 
@@ -47,6 +49,7 @@ constexpr int kFleetIdRole = Qt::UserRole + 4;
 constexpr int kPositionXRole = Qt::UserRole + 5;
 constexpr int kPositionYRole = Qt::UserRole + 6;
 constexpr int kMessageClassRole = Qt::UserRole + 7;
+constexpr int kEventIndexRole = Qt::UserRole + 8;
 
 enum class MessageTypeFilter {
     All,
@@ -94,17 +97,10 @@ QString event_planet_name(const GameState& state, const GameEvent& event)
           })
         : state.planets.end();
     if (planet != state.planets.end()) return QString::fromStdString(planet->name);
-    if (const auto* atStar = find_planet_at_star(state, event.star)) {
+    if (const auto* atStar = event.star ? find_planet_at_star(state, event.star) : nullptr) {
         return QString::fromStdString(atStar->name);
     }
     return event.planet != 0 ? QString("Planet %1").arg(event.planet) : QString{};
-}
-
-PlanetId event_planet_id(const GameState& state, const GameEvent& event)
-{
-    if (event.planet != 0) return event.planet;
-    if (const auto* planet = find_planet_at_star(state, event.star)) return planet->id;
-    return 0;
 }
 
 QString mobile_stargate_destination(const GameState& state, const GameEvent& event)
@@ -116,11 +112,13 @@ QString mobile_stargate_destination(const GameState& state, const GameEvent& eve
 
 QString event_subject(const GameState& state, const GameEvent& event)
 {
-    const auto* star = find_star(state, event.star);
+    const auto* star = event.star ? find_star(state, event.star) : nullptr;
     const auto starName = star ? QString::fromStdString(star->name) : QString("deep space");
-    const auto fleet = std::find_if(state.fleets.begin(), state.fleets.end(), [&](const Fleet& candidate) {
-        return candidate.id == event.fleet;
-    });
+    const auto fleet = event.fleet
+        ? std::find_if(state.fleets.begin(), state.fleets.end(), [&](const Fleet& candidate) {
+              return candidate.id == event.fleet;
+          })
+        : state.fleets.end();
     const auto fleetName = fleet != state.fleets.end()
         ? QString::fromStdString(fleet->name)
         : QString("Fleet %1").arg(event.fleet);
@@ -387,12 +385,14 @@ bool matches_type(const GameEvent& event, MessageTypeFilter filter)
     return true;
 }
 
-const GameEvent* find_event(const std::vector<GameEvent>& events, std::uint64_t id)
+const GameEvent* find_event(const std::vector<GameEvent>& events, const QListWidgetItem* item)
 {
-    const auto event = std::find_if(events.begin(), events.end(), [id](const GameEvent& candidate) {
-        return candidate.id == id;
-    });
-    return event == events.end() ? nullptr : &*event;
+    if (!item) return nullptr;
+    // Store an offset, never a pointer into the shared, appendable history.
+    // A peer may already have cleared the history before this view refreshes.
+    const auto index = item->data(kEventIndexRole).toULongLong();
+    if (index >= events.size() || events[index].id != item->data(kEventIdRole).toULongLong()) return nullptr;
+    return &events[index];
 }
 
 QString space_battle_text(const GameEvent& event)
@@ -955,6 +955,8 @@ void MainWindow::installTurnMessages()
     turnMessagesList_ = new QListWidget(content);
     turnMessagesList_->setObjectName("turnMessagesList");
     turnMessagesList_->setWordWrap(false);
+    // Changing a single unread flag must not remeasure every subject.
+    turnMessagesList_->setUniformItemSizes(true);
     turnMessagesList_->setAlternatingRowColors(true);
     turnMessagesList_->setMinimumWidth(290);
 
@@ -987,7 +989,8 @@ void MainWindow::installTurnMessages()
     turnMessageRestoreHiddenButton_->setObjectName("restoreHiddenTurnMessages");
     auto* clearMessages = new QPushButton("Clear messages", content);
     clearMessages->setObjectName("clearTurnMessages");
-    clearMessages->setToolTip("Remove all reports currently shown in this panel");
+    clearMessages->setToolTip("Clear all your reports, including those hidden by filters. "
+        "In a host game the campaign archive is retained and reports return on reload.");
     auto* navigationRow = new QHBoxLayout;
     navigationRow->addWidget(previousUnread);
     navigationRow->addWidget(nextUnread);
@@ -1021,7 +1024,7 @@ void MainWindow::installTurnMessages()
 
     const auto selectedEvent = [this]() -> const GameEvent* {
         const auto* item = turnMessagesList_ ? turnMessagesList_->currentItem() : nullptr;
-        return item ? find_event(turnMessages_, item->data(kEventIdRole).toULongLong()) : nullptr;
+        return find_event(turnMessages_, item);
     };
 
     const auto showOnMap = [this](const GameEvent& snapshot) {
@@ -1036,40 +1039,41 @@ void MainWindow::installTurnMessages()
         if (event->star == 0 && event->fleet == 0) return;
         const bool battle = event->kind == GameEventKind::SpaceBattle;
         if(event->contact || event->sensorStatus || event->objectObservation || event->mediumObservation) { view_->centerOn(event->position.x,event->position.y); return; }
-        const auto position = event->position;
+        const auto& received = receivedPlayerState();
         const auto starId = event->star;
-        const auto* star = find_star(state_, starId);
-        const auto fleet = std::find_if(state_.fleets.begin(), state_.fleets.end(), [&](const Fleet& candidate) {
-            return candidate.id == event->fleet;
+        const auto* star = find_star(received, starId);
+        const auto fleet = std::find_if(received.fleets.begin(), received.fleets.end(), [&](const Fleet& candidate) {
+            return candidate.id == event->fleet && candidate.owner == pendingOrders_.player;
         });
-        const bool ownedFleet = fleet != state_.fleets.end() && fleet->owner == pendingOrders_.player;
         // A world report keeps its source fleet ID while focusing the surveyed system.
         const bool worldReport = event->kind == GameEventKind::RemoteMiningOutput
             || event->kind == GameEventKind::RemoteGeologyObserved;
-        const bool focusFleet = ownedFleet && !worldReport;
+        const bool focusFleet = fleet != received.fleets.end() && !worldReport;
+        // Selection callbacks and scene refreshes may replace the received view.
+        auto position = event->position;
+        if (!battle && focusFleet) position = fleet->position;
+        else if (!battle && star) position = star->position;
         if (focusFleet) {
             if (star) selection_.star = starId;
-            selectWorkspaceObject(2, fleet->id);
+            selectWorkspaceObject(2, event->fleet);
         } else if (star) {
             selectWorkspaceObject(1, starId);
         }
         rebuildScene(false);
-        if (battle) {
-            view_->centerOn(position.x, position.y);
-        } else if (focusFleet) {
-            const auto visible = fleet_player_view(state_, *fleet);
-            view_->centerOn(visible.position.x, visible.position.y);
-        } else if (star) view_->centerOn(star->position.x, star->position.y);
-        else view_->centerOn(event->position.x, event->position.y);
+        view_->centerOn(position.x, position.y);
     };
 
     connect(turnMessagesList_, &QListWidget::currentItemChanged, this,
         [this](QListWidgetItem* current, QListWidgetItem*) { displayTurnMessage(current, true); });
     connect(turnMessagesList_, &QListWidget::itemClicked, this,
-        [this](QListWidgetItem* item) { displayTurnMessage(item, true); });
+        [this](QListWidgetItem* item) {
+            // currentItemChanged already opens a newly selected row. A click
+            // on the initially displayed (unread) row still marks it read.
+            if (item->data(kUnreadRole).toBool()) displayTurnMessage(item, true);
+        });
     connect(turnMessagesList_, &QListWidget::itemDoubleClicked, this,
         [this, showOnMap](QListWidgetItem* item) {
-            const auto* source=find_event(turnMessages_,item->data(kEventIdRole).toULongLong());
+            const auto* source=find_event(turnMessages_, item);
             if(!source)return;const auto snapshot=*source;
             displayTurnMessage(item,true);showOnMap(snapshot);
         });
@@ -1087,8 +1091,8 @@ void MainWindow::installTurnMessages()
             const int row = (start + direction * offset + count) % count;
             auto* item = turnMessagesList_->item(row);
             if (!item->data(kUnreadRole).toBool()) continue;
-            turnMessagesList_->setCurrentItem(item);
-            displayTurnMessage(item, true);
+            if (item == turnMessagesList_->currentItem()) displayTurnMessage(item, true);
+            else turnMessagesList_->setCurrentItem(item);
             turnMessagesList_->scrollToItem(item);
             return;
         }
@@ -1131,31 +1135,33 @@ void MainWindow::installTurnMessages()
 
 void MainWindow::appendTurnMessages(const std::vector<GameEvent>& events)
 {
-    if (events.empty()) return;
+    if (events.empty() && turnMessages_.empty()) return;
     if (!turnMessagesDock_) installTurnMessages();
 
-    std::size_t added = 0;
-    for (const auto& event : events) {
-        if (event.recipient != pendingOrders_.player) continue;
-        const auto duplicate = std::any_of(turnMessages_.begin(), turnMessages_.end(), [&](const GameEvent& existing) {
-            return existing.id == event.id;
-        });
-        if (duplicate) continue;
-
-        turnMessages_.push_back(event);
-        ++added;
+    // Index just the incoming batch. Scan history once, then append the first
+    // occurrence of each new recipient event in its original delivery order.
+    std::unordered_set<std::uint64_t> incoming;
+    for (const auto& event : events)
+        if (event.recipient == pendingOrders_.player) incoming.insert(event.id);
+    const auto previousSize = turnMessages_.size();
+    if (!incoming.empty()) {
+        for (const auto& existing : turnMessages_) incoming.erase(existing.id);
+        for (const auto& event : events)
+            if (event.recipient == pendingOrders_.player && incoming.erase(event.id)) turnMessages_.push_back(event);
     }
 
-    if (added == 0) return;
+    // Age filters advance even in a year with no reports for this player.
+    if (turnMessages_.empty()) return;
     session_->publishMessages(this);
     refreshTurnMessages();
+    if (turnMessages_.size() == previousSize) return;
     turnMessagesDock_->show();
     turnMessagesDock_->raise();
 }
 
 void MainWindow::displayTurnMessage(QListWidgetItem* item, bool markRead)
 {
-    const auto* event = item ? find_event(turnMessages_, item->data(kEventIdRole).toULongLong()) : nullptr;
+    const auto* event = find_event(turnMessages_, item);
     if (!event) {
         if (turnMessageBody_) turnMessageBody_->clear();
         if (turnMessageShowOnMapButton_) turnMessageShowOnMapButton_->setEnabled(false);
@@ -1164,11 +1170,16 @@ void MainWindow::displayTurnMessage(QListWidgetItem* item, bool markRead)
     }
     if (markRead && readTurnMessageIds_.insert(event->id).second) session_->publishMessages(this);
     const bool unread = !readTurnMessageIds_.contains(event->id);
-    item->setData(kUnreadRole, unread);
-    auto font = item->font(); font.setBold(unread); item->setFont(font);
-    updateTurnMessagesSummary();
-    if (event->kind == GameEventKind::SpaceBattle) turnMessageBody_->setHtml(event_text(state_, *event));
-    else turnMessageBody_->setPlainText(event_text(state_, *event));
+    if (unread != item->data(kUnreadRole).toBool()) {
+        item->setData(kUnreadRole, unread);
+        auto font = item->font();
+        font.setBold(unread);
+        item->setFont(font);
+        updateTurnMessagesSummary();
+    }
+    const auto text = event_text(receivedPlayerState(), *event);
+    if (event->kind == GameEventKind::SpaceBattle) turnMessageBody_->setHtml(text);
+    else turnMessageBody_->setPlainText(text);
     turnMessageShowOnMapButton_->setEnabled(event->kind == GameEventKind::EmissionDetected || event->star != 0 || event->fleet != 0);
     turnMessageHideSimilarButton_->setEnabled(true);
 }
@@ -1180,22 +1191,35 @@ void MainWindow::refreshTurnMessages()
         ? turnMessagesList_->currentItem()->data(kEventIdRole).toULongLong()
         : 0;
 
+    // A star-only report belongs to its first planet. Resolve that relationship
+    // once per refresh, including for older reports outside the age filter.
+    // During document replacement the history is cleared before the new
+    // recipient is installed. Only request the player view for actual reports.
+    const auto* received = turnMessages_.empty() ? nullptr : &receivedPlayerState();
+    std::unordered_map<StarId, PlanetId> planetAtStar;
+    if (received) {
+        for (const auto& planet : received->planets) planetAtStar.try_emplace(planet.star, planet.id);
+    }
+    const auto reportPlanet = [&](const GameEvent& event) -> PlanetId {
+        if (event.planet) return event.planet;
+        const auto found = planetAtStar.find(event.star);
+        return found == planetAtStar.end() ? 0 : found->second;
+    };
+
     const auto selectedPlanet = turnMessagePlanetFilter_
         ? static_cast<PlanetId>(turnMessagePlanetFilter_->currentData().toUInt())
         : 0;
     if (turnMessagePlanetFilter_) {
         std::set<PlanetId> planets;
         for (const auto& event : turnMessages_) {
-            if (const auto planet = event_planet_id(state_, event); planet != 0) planets.insert(planet);
+            if (const auto planet = reportPlanet(event); planet != 0) planets.insert(planet);
         }
         const QSignalBlocker blocker(turnMessagePlanetFilter_);
         turnMessagePlanetFilter_->clear();
         turnMessagePlanetFilter_->addItem("All planets", static_cast<quint32>(0));
         for (const auto planetId : planets) {
-            const auto planet = std::find_if(state_.planets.begin(), state_.planets.end(), [&](const Planet& candidate) {
-                return candidate.id == planetId;
-            });
-            const auto name = planet != state_.planets.end()
+            const auto* planet = find_planet(*received, planetId);
+            const auto name = planet
                 ? QString::fromStdString(planet->name)
                 : QString("Planet %1").arg(planetId);
             turnMessagePlanetFilter_->addItem(name, static_cast<quint32>(planetId));
@@ -1215,17 +1239,23 @@ void MainWindow::refreshTurnMessages()
     const QSignalBlocker listSignals(turnMessagesList_);
     turnMessagesList_->clear();
     std::size_t hidden = 0;
-    for (auto event = turnMessages_.rbegin(); event != turnMessages_.rend(); ++event) {
+    QListWidgetItem* restore = nullptr;
+    for (auto i = turnMessages_.size(); i > 0; --i) {
+        const auto* event = &turnMessages_[i - 1];
         if (age > 0 && state_.turn >= event->turn && state_.turn - event->turn >= age) continue;
         if (!matches_type(*event, type)) continue;
-        if (planetFilter != 0 && event_planet_id(state_, *event) != planetFilter) continue;
+        if (planetFilter != 0 && reportPlanet(*event) != planetFilter) continue;
         const auto eventClass = message_class(*event);
         if (hiddenTurnMessageClasses_.contains(eventClass)) {
             ++hidden;
             continue;
         }
 
-        auto* item = new QListWidgetItem(event_subject(state_, *event), turnMessagesList_);
+        // Populate the detached row first. Each setData on an attached item
+        // would emit dataChanged and invalidate the view's layout.
+        auto* item = new QListWidgetItem(event_subject(*received, *event));
+        item->setToolTip(QStringLiteral("<qt>%1</qt>").arg(item->text().toHtmlEscaped()));
+        item->setData(kEventIndexRole, QVariant::fromValue<qulonglong>(i - 1));
         item->setData(kEventIdRole, QVariant::fromValue<qulonglong>(event->id));
         item->setData(kStarIdRole, static_cast<quint32>(event->star));
         item->setData(kFleetIdRole, static_cast<quint32>(event->fleet));
@@ -1239,13 +1269,10 @@ void MainWindow::refreshTurnMessages()
         auto font = item->font();
         font.setBold(unread);
         item->setFont(font);
+        turnMessagesList_->addItem(item);
+        if (event->id == selectedId) restore = item;
     }
 
-    auto* restore = static_cast<QListWidgetItem*>(nullptr);
-    for (int row = 0; row < turnMessagesList_->count(); ++row) {
-        auto* item = turnMessagesList_->item(row);
-        if (item->data(kEventIdRole).toULongLong() == selectedId) restore = item;
-    }
     if (!restore && turnMessagesList_->count() > 0) restore = turnMessagesList_->item(0);
     if (restore) turnMessagesList_->setCurrentItem(restore);
     displayTurnMessage(restore, false); // Rendering/synchronizing a row is not a read action.

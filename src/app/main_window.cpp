@@ -651,7 +651,7 @@ const StarSystem* MainWindow::selectedStar() const
 const Planet* MainWindow::selectedPlanet() const
 {
     const auto* star = selectedStar();
-    return star ? find_planet_at_star(state_, star->id) : nullptr;
+    return star ? find_planet_at_star(receivedPlayerState(), star->id) : nullptr;
 }
 
 const Fleet* MainWindow::selectedFleet() const
@@ -700,7 +700,7 @@ const GameState& MainWindow::movementPlanningPreview() const
 const Planet* MainWindow::selectedFriendlyColonyForFleet() const
 {
     const auto* star = selectedFleetCargoStar();
-    const auto* planet = star ? find_planet_at_star(state_, star->id) : nullptr;
+    const auto* planet = star ? find_planet_at_star(receivedPlayerState(), star->id) : nullptr;
     const auto* fleet = selectedFleet();
     if (!star || !planet || !fleet || planet->owner != fleet->owner) return nullptr;
     return same_position(fleet->position, star->position) ? planet : nullptr;
@@ -1060,8 +1060,7 @@ void MainWindow::rebuildScene(bool planningStateChanged)
     renderKnownVisitors();
     renderKnownInterstellarMedium();
     renderStrategicObjects();
-    // New markers must already use the active mode before selection/labels
-    // see them; the scene-changed timer is too late after a redraw.
+    // Set the active mode before positioning labels for the new markers.
     applyMapDisplayMode();
     finishSceneRefresh();
 }
@@ -1085,17 +1084,13 @@ void MainWindow::updateControls(bool refreshReceivedState)
     refreshCargoTransferControls();
     const auto* star = selectedStar();
     const auto& received = receivedPlayerState();
-    const auto* planet = selectedPlanet();
-    if (planet) {
-        const auto* known=find_planet(received,planet->id);
-        if(known && known->owner==pendingOrders_.player)planet=known;
-    }
+    const auto* planet = star ? find_planet_at_star(received, star->id) : nullptr;
     const auto* authoritativeFleet = selectedFleet();
     const auto visibleFleetStorage = authoritativeFleet
         ? std::optional<Fleet>{fleet_player_view(state_, *authoritativeFleet)}
         : std::nullopt;
     const auto* fleet = visibleFleetStorage ? &*visibleFleetStorage : nullptr;
-    const bool surveyed = star && is_surveyed(state_, pendingOrders_.player, star->id);
+    const bool surveyed = star && is_surveyed(received, pendingOrders_.player, star->id);
     const auto& movementPreview = movementPlanningPreview();
     const auto* plannedFleet = authoritativeFleet ? findFleet(movementPreview, authoritativeFleet->id) : nullptr;
     const bool instantLink = authoritativeFleet && fleet_has_instant_link(received, *authoritativeFleet)
@@ -1253,14 +1248,14 @@ void MainWindow::updateControls(bool refreshReceivedState)
                   .arg(planet->precursorArtifacts.researchPoints)
             : QString{};
         QString deepSurveyLine;
-        if (const auto artifactHint = known_precursor_artifact_hint(state_, pendingOrders_.player, planet->id)) {
+        if (const auto artifactHint = known_precursor_artifact_hint(received, pendingOrders_.player, planet->id)) {
             deepSurveyLine = *artifactHint
                 ? "<br><span style='color:#d8bd72'><b>Deep survey:</b> possible artificial structures</span>"
                 : "<br>Deep survey complete — no unexamined unusual sites";
         }
         QString populationLine;
         if (native && planet->owner == pendingOrders_.player) {
-            const auto& receivedPlanet = *find_planet(received, planet->id);
+            const auto& receivedPlanet = *planet;
             const auto* planned = find_planet(receivedEconomy, planet->id);
             const auto* station = native_orbital_station(received, receivedPlanet);
             populationLine = QString("Orbital residents received: %1 / %2; after accepted orders: %3.<br>")
@@ -1278,7 +1273,7 @@ void MainWindow::updateControls(bool refreshReceivedState)
         } else if (planet->owner == pendingOrders_.player) {
             // Compare intentions with the same received baseline. Physical
             // population may have changed while this report was in transit.
-            const auto& receivedPlanet = *find_planet(received, planet->id);
+            const auto& receivedPlanet = *planet;
             const auto& plannedCargo = receivedEconomy;
             const auto predictedPlanet = std::find_if(plannedCargo.planets.begin(),
                 plannedCargo.planets.end(), [planet](const Planet& candidate) {
@@ -1353,13 +1348,12 @@ void MainWindow::updateControls(bool refreshReceivedState)
                              .arg(QString::fromStdString(fleet->name)).arg(selectedWarp)
                              .arg(turnCount(selectedEta)).arg(routeFuelLine).arg(dynamicArrivalLine);
         }
-        const auto* displayPlanet=find_planet(received,planet->id);if(!displayPlanet)displayPlanet=planet;
         selectionLabel_->setText(QString("<hr><b>%1</b><br>%2<br>%3<br>Status: %4<br>"
                                           "%5Infrastructure: %6<br>Economic output: %7 / turn<br>"
                                           "Production: <b>%8</b>%9%10%11")
             .arg(QString::fromStdString(star->name)).arg(QString::fromStdString(planet->name))
-            .arg(habitabilityLine).arg(owner).arg(populationLine).arg(displayPlanet->industry)
-            .arg(net_colony_output(received,*displayPlanet)).arg(productionSummary(received, *displayPlanet)).arg(travelLine)
+            .arg(habitabilityLine).arg(owner).arg(populationLine).arg(planet->industry)
+            .arg(net_colony_output(received,*planet)).arg(productionSummary(received, *planet)).arg(travelLine)
             .arg(artifactLine).arg(deepSurveyLine));
     } else {
         selectionLabel_->setText("<hr>Select a star system.");
@@ -1458,7 +1452,14 @@ void MainWindow::updateControls(bool refreshReceivedState)
         && production_kind_applicable(buildOwner->race.primaryTrait, ProductionKind::Factory));
     designShipButton_->setEnabled(true);
 
-    const auto planning = planned_ship_design_state(receivedPlayerState(), pendingOrders_);
+    // Most edits leave the catalogue untouched. Only project a separate
+    // catalogue if the player is actually adding or retiring a design.
+    std::optional<GameState> editedCatalog;
+    if (std::any_of(pendingOrders_.orders.begin(), pendingOrders_.orders.end(), [](const Order& order) {
+            return std::holds_alternative<CreateShipDesignOrder>(order)
+                || std::holds_alternative<DeleteShipDesignOrder>(order);
+        })) editedCatalog = planned_ship_design_state(received, pendingOrders_);
+    const auto& planning = editedCatalog ? *editedCatalog : received;
     const bool stationExists = ownedColony && colony_has_orbital_service(
         planning, planet->id, pendingOrders_.player, OrbitalStationModule::Shipyard);
     shipDesignCombo_->setEnabled(stationExists && shipDesignCombo_->count() > 0);
@@ -1551,7 +1552,9 @@ void MainWindow::updateControls(bool refreshReceivedState)
 #ifdef SUNS_NETWORK_PLAY
     refreshNetworkControls();
 #endif
-    if (researchDialog_ && researchDialog_->isVisible() && !researchDialog_->isMinimized()) refreshResearchPanel();
+    if (researchDialog_ && researchDialog_->isVisible() && !researchDialog_->isMinimized()
+        && (refreshReceivedState || researchPanelRevision_ != planningRevision_))
+        refreshResearchPanel(false);
     emit controlsChanged();
 }
 
@@ -1560,22 +1563,25 @@ void MainWindow::appendPendingOrder(Order order, const QString& description)
     const bool panelsOnly = panelOnlyOrder(order);
     const auto* move = std::get_if<MoveFleetOrder>(&order);
     const auto courseFleet = move ? std::optional<FleetId>{move->fleet} : std::nullopt;
-    const bool keepMovement = panelsOnly
-        && movementPreview_ && movementPreviewRevision_ == planningRevision_;
     pendingOrders_.orders.push_back(std::move(order));
     pendingDescriptions_.push_back(description);
-    if (keepMovement) movementPreviewRevision_ = planningRevision_ + 1;
-    if (panelsOnly) {
-        const auto previous = planningRevision_++;
-        if (fleetPlanningRevision_ == previous) fleetPlanningRevision_ = planningRevision_;
-        if (receivedPlayerRevision_ == previous) receivedPlayerRevision_ = planningRevision_;
-        if (renderedPlanningRevision_ == previous) renderedPlanningRevision_ = planningRevision_;
-        updateControls(false);
-        refreshProductionQueue();
-        emit routeProgramContextChanged();
-        session_->publishPlanning(GameSession::Change::Panels, this);
-    } else rebuildSceneForOrderEdit(courseFleet);
+    if (panelsOnly) refreshAfterPanelEdit();
+    else rebuildSceneForOrderEdit(courseFleet);
     statusBar()->showMessage(description);
+}
+
+void MainWindow::refreshAfterPanelEdit()
+{
+    // In-place replacement and removal have the same dependencies as Add.
+    const auto previous = planningRevision_++;
+    if (movementPreview_ && movementPreviewRevision_ == previous) movementPreviewRevision_ = planningRevision_;
+    if (fleetPlanningRevision_ == previous) fleetPlanningRevision_ = planningRevision_;
+    if (receivedPlayerRevision_ == previous) receivedPlayerRevision_ = planningRevision_;
+    if (renderedPlanningRevision_ == previous) renderedPlanningRevision_ = planningRevision_;
+    updateControls(false);
+    refreshProductionQueue();
+    emit routeProgramContextChanged();
+    session_->publishPlanning(GameSession::Change::Panels, this);
 }
 
 void MainWindow::rebuildSceneForOrderEdit(std::optional<FleetId> courseFleet)
@@ -1589,8 +1595,12 @@ void MainWindow::rebuildSceneForOrderEdit(std::optional<FleetId> courseFleet)
     // the stars, or sensor coverage. Other commands can interact with it
     // (for example, a merge or a gate transit), so draw the whole scene then.
     if (!courseFleet || renderedPlanningRevision_ != previous || renderedFleetSelection_ != selection_.fleet
-        || !std::all_of(pendingOrders_.orders.begin(), pendingOrders_.orders.end(), [](const Order& order) {
-            return std::holds_alternative<MoveFleetOrder>(order) || panelOnlyOrder(order);
+        || !std::all_of(pendingOrders_.orders.begin(), pendingOrders_.orders.end(), [&](const Order& order) {
+            // A route can change whether its own source may split. Splits of
+            // unrelated fleets and existing names keep their rendered markers.
+            if (const auto* split = std::get_if<SplitFleetOrder>(&order)) return split->source != *courseFleet;
+            return std::holds_alternative<MoveFleetOrder>(order)
+                || std::holds_alternative<RenameFleetOrder>(order) || panelOnlyOrder(order);
         })) {
         rebuildScene(false);
         return;
@@ -1755,7 +1765,7 @@ void MainWindow::queueFleetLoadAll()
     const auto* star = selectedStar();
     const auto* planet = selectedPlanet();
     const auto* fleet = selectedFleet();
-    if (!star || !planet || !fleet || !is_surveyed(state_, pendingOrders_.player, star->id)
+    if (!star || !planet || !fleet || !is_surveyed(receivedPlayerState(), pendingOrders_.player, star->id)
         || planet->owner != fleet->owner || fleet_cargo_capacity(state_, *fleet) <= 0.0) {
         return;
     }
@@ -1806,7 +1816,7 @@ void MainWindow::queueProduction(ProductionKind kind)
 {
     const auto* star = selectedStar();
     const auto* planet = selectedPlanet();
-    if (!star || !is_surveyed(state_, pendingOrders_.player, star->id) || !planet || planet->owner != pendingOrders_.player) return;
+    if (!star || !is_surveyed(receivedPlayerState(), pendingOrders_.player, star->id) || !planet || planet->owner != pendingOrders_.player) return;
     if (const auto* player = find_player(state_, pendingOrders_.player);
         player && !production_kind_applicable(player->race.primaryTrait, kind)) return;
 
@@ -1852,13 +1862,17 @@ void MainWindow::queueColonize()
     if (!star || survey_level(state_, pendingOrders_.player, star->id) < SurveyLevel::OrbitalSurvey
         || !planet || known_planet_owner(state_, pendingOrders_.player, planet->id) != PlayerId{0}
         || !ship || ship->colonists == 0) return;
-    if (!confirmFleetColonization(*ship, *planet, false)) return;
+    // A modal dialog may process a session update and discard both projections.
+    const auto revision = planningRevision_;
+    const auto colony = *planet;
+    const auto colonizer = *ship;
+    if (!confirmFleetColonization(colonizer, colony, false) || planningRevision_ != revision) return;
 
     QDialog program(this);
     program.setObjectName("colonizePlanDialog");
     program.setWindowTitle("Colony development program");
     auto* layout = new QVBoxLayout(&program);
-    auto* explanation = new QLabel(native_orbital_race(state_, ship->owner)
+    auto* explanation = new QLabel(native_orbital_race(state_, colonizer.owner)
         ? "Choose the orbital colony's program. The paid construction module includes its Dock, services, full receiver and initial mineral stock. None leaves an empty queue."
         : "Choose the program carried by this Colonize order. None leaves an empty queue; no radar will be scheduled automatically.", &program);
     explanation->setWordWrap(true);
@@ -1873,11 +1887,11 @@ void MainWindow::queueColonize()
     connect(buttons, &QDialogButtonBox::accepted, &program, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &program, &QDialog::reject);
     layout->addWidget(buttons);
-    if (program.exec() != QDialog::Accepted) return;
-    appendPendingOrder(ColonizePlanetOrder{ship->id, planet->id, plan->plan()},
+    if (program.exec() != QDialog::Accepted || planningRevision_ != revision) return;
+    appendPendingOrder(ColonizePlanetOrder{colonizer.id, colony.id, plan->plan()},
         QString("Colonize %1 with %2 (%3 colonists; entire fleet dismantled)")
-            .arg(QString::fromStdString(planet->name)).arg(QString::fromStdString(ship->name))
-            .arg(static_cast<qulonglong>(ship->colonists)));
+            .arg(QString::fromStdString(colony.name)).arg(QString::fromStdString(colonizer.name))
+            .arg(static_cast<qulonglong>(colonizer.colonists)));
 }
 
 bool MainWindow::confirmFleetColonization(

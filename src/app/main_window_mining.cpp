@@ -1,6 +1,6 @@
 #include "main_window.hpp"
 
-#include <QGraphicsScene>
+#include "suns/production.hpp"
 #include <QGroupBox>
 #include <QLabel>
 #include <QPushButton>
@@ -46,12 +46,7 @@ void MainWindow::installMiningInfrastructure()
     productionLayout->insertWidget(insertAt + 1, miningSummary);
 
     connect(queueMineButton, &QPushButton::clicked, this, [this] {
-        const auto* star = selectedStar();
-        const auto* planet = selectedPlanet();
-        if (!star || !is_surveyed(state_, pendingOrders_.player, star->id) || !planet || planet->owner != pendingOrders_.player) return;
-        appendPendingOrder(
-            QueueProductionOrder{planet->id, ProductionKind::Mine},
-            QString("Queue Mine at %1").arg(QString::fromStdString(planet->name)));
+        queueProduction(ProductionKind::Mine);
     });
 
     const auto refresh = [this, queueMineButton, miningSummary] {
@@ -66,7 +61,9 @@ void MainWindow::installMiningInfrastructure()
             && planet
             && planet->owner == pendingOrders_.player;
 
-        queueMineButton->setEnabled(friendlyColony);
+        const auto* player = find_player(received, pendingOrders_.player);
+        queueMineButton->setEnabled(friendlyColony && player
+            && production_kind_applicable(player->race.primaryTrait, ProductionKind::Mine));
         if (!friendlyColony) {
             miningSummary->setText(
                 "<span style='color:#8090a2'>Select a friendly colony to evaluate mining infrastructure.</span>");

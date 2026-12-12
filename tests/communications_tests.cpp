@@ -829,6 +829,37 @@ void area_jammer_reports_and_packets_follow_the_slow_route()
     }));
 }
 
+void command_emissions_match_deliveries_with_or_without_sender_history()
+{
+    for (const bool remember : {false, true}) {
+        auto state = area_jammer_fixture();
+        auto& receiver = scout(state);
+        receiver.position = {600, 0};
+        receiver.telemetry.position = receiver.position;
+        receiver.electronics.mode = EmissionMode::Passive;
+        state.fleets.back().position = {-50, 0};
+        const auto route = communication_route(state, 1, receiver.position);
+        assert(route.propagationTurns == 4 && route.receiverDelay == 1);
+        const auto due = state.turn + route.propagationTurns + route.receiverDelay;
+        const auto verifyPulse = [&] {
+            assert(state.emissions.size() == 1);
+            const auto& pulse = state.emissions.front();
+            assert(pulse.owner == 1 && pulse.channel == route.channel && pulse.position == route.receiver);
+            state.emissions.clear();
+        };
+        assert(submit_fleet_route_command(state, 1, receiver.id, {620, 0}, 4, {}, {}, false, 0, false, remember));
+        assert(receiver.pendingCommands.back().deliveryTurn == due);
+        verifyPulse();
+        assert(submit_fleet_task_command(state, 1, receiver.id, FleetTask::None, 0, remember));
+        assert(receiver.pendingCommands.back().deliveryTurn == due);
+        verifyPulse();
+        assert(submit_battle_plan_command(state, 1, receiver.id, receiver.battlePlan));
+        assert(receiver.battlePlansInTransit.back().deliveryTurn == due);
+        verifyPulse();
+        assert(state.sentFleetPrograms.empty() == !remember);
+    }
+}
+
 void interference_slows_decoding_at_the_physical_endpoint()
 {
     auto state = area_jammer_fixture();
@@ -896,6 +927,7 @@ int main()
     area_jammer_station_limits_detection_and_emits();
     slow_hop_to_jammed_capital_keeps_the_fleets_relay_chain();
     area_jammer_reports_and_packets_follow_the_slow_route();
+    command_emissions_match_deliveries_with_or_without_sender_history();
     interference_slows_decoding_at_the_physical_endpoint();
     std::cout << "communications tests passed\n";
     return 0;

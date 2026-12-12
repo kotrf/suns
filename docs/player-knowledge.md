@@ -107,6 +107,25 @@ empire briefing.
 
 ## Turn Messages
 
+The age of an owned colony follows its last delivered observation. The queue,
+quick build buttons and station designer all use that received colony, even if
+the host has already processed an unreported loss. The host keeps its own
+flags for suppressing repeated production warnings. Only the delivered warning
+conveys the shortage. On other worlds a deep survey can indicate structures
+without revealing whether a rival has excavated them or what it received.
+
+Message rows retain an archive offset and event ID, checked together before
+display. Filters age even in a year without new reports. Message names and
+map navigation follow received contacts until a loss report arrives.
+**Clear messages** clears the personal list across filters. A host save keeps
+the campaign archive for all players and restores the list on reload.
+
+The existing save layout supports up to 1,000,000 strategic events and
+1,000,000 read markers. The trailing reconnaissance evidence section remains
+limited to 64 MiB and may fill sooner. Both the writer and reader enforce these
+limits. Other collections retain their own limits.
+
+
 The desktop app presents delivered survey and operational reports in a dedicated Turn Messages dock after End Turn. Survey text distinguishes basic, orbital and geological results. Planet panels, tooltips and the habitability map use only the delivered knowledge level: estimated values are marked and dimmed, exact habitability waits for orbit, and geology remains hidden until the deep survey. New items are unread; Next unread and Previous unread step through visible reports relative to the current selection and wrap around. Selecting a report updates the unread count immediately. Clicking a report with a map location centers its referenced object or recorded position; keyboard users can use Show on map. Moving through unread reports or restoring a filtered list does not pan the map. Warning severity is visually distinct.
 
 Enemy contact detection/loss, research completions, wormhole reports and

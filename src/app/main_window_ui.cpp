@@ -807,11 +807,11 @@ void MainWindow::installUiPolish()
         if (fleetInfo) fleetInfo->setText(selectedFleetPanelSummary());
         refreshFleetCompositionTable();
 
-        const auto environmentState=find_player(state_,pendingOrders_.player)
-            ? receivedPlayerState() : GameState{};
-        const auto* environmentSource=selectedPlanet();
-        const auto* environmentPlanet=environmentSource?find_planet(environmentState,environmentSource->id):nullptr;
+        static const GameState emptyState;
+        const auto& environmentState = find_player(state_, pendingOrders_.player)
+            ? receivedPlayerState() : emptyState;
         const auto* environmentStar = selectedStar();
+        const auto* environmentPlanet = environmentStar ? find_planet_at_star(environmentState, environmentStar->id) : nullptr;
         const bool environmentKnown = environmentPlanet && environmentStar
             && (environmentPlanet->owner == pendingOrders_.player
                 || survey_level(environmentState, pendingOrders_.player, environmentStar->id) >= SurveyLevel::OrbitalSurvey);
@@ -889,7 +889,7 @@ void MainWindow::installUiPolish()
 
         auto status = selectedObjectDistanceSummary();
         if (const auto* selected = selectedStar()) {
-            const auto age = system_intel_age(state_, pendingOrders_.player, selected->id);
+            const auto age = system_intel_age(environmentState, pendingOrders_.player, selected->id);
             status += age
                 ? (*age == 0
                     ? " • Intel: current"

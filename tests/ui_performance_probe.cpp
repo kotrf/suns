@@ -15,6 +15,7 @@
 #include <QSpinBox>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QTreeWidget>
 #include <algorithm>
 #include <chrono>
 #include <ctime>
@@ -40,6 +41,17 @@ struct MainWindowTestAccess {
     static void redraw(MainWindow& w) {w.rebuildScene();}
     static bool load(MainWindow& w,const QString& path) {return w.loadGameFromPath(path);}
     static bool save(MainWindow& w,const QString& path) {return w.saveGameToPath(path);}
+    static bool moveLastUp(MainWindow& w)
+    {
+        auto* queue = w.productionQueueTree_;
+        if (!queue || queue->topLevelItemCount() < 2) return false;
+        const auto last = queue->topLevelItemCount() - 1;
+        queue->setCurrentItem(queue->topLevelItem(last));
+        if (!w.productionMoveUpButton_->isEnabled()) return false;
+        const auto before = orders(w);
+        w.productionMoveUpButton_->click();
+        return orders(w) == before + 1 && queue->currentItem() == queue->topLevelItem(last - 1);
+    }
     static void research(MainWindow& w) {w.openResearchDialog();}
     static bool selectNextStar(MainWindow& w)
     {
@@ -198,6 +210,15 @@ int main(int argc,char** argv)
     measure("fleet_select",[&]{return MainWindowTestAccess::selectNextFleet(w);});
     colony=MainWindowTestAccess::selectColony(w);drain();waitForecasts("select_colony_changed_fleet");
     measure("factory_add",addFactory);
+    measure("production_move_up",[&]{return MainWindowTestAccess::moveLastUp(w);});
+    const auto legs = w.selectedFleetRouteProgramRows().size();
+    const bool appended = measure("waypoint_add",[&]{
+        return w.appendCoordinateWaypoint({12,34},w.selectedFleetSuggestedWarpForRouteProgram(),{});
+    });
+    measure("waypoint_remove",[&]{
+        return appended && w.selectedFleetRouteProgramRows().size() == legs + 1
+            && w.removeSelectedFleetRouteProgramLeg(legs);
+    });
     measure("research_open",[&]{MainWindowTestAccess::research(w);return true;});
     measure("research_allocation",[&] {
         auto* allocation=w.findChild<QSpinBox*>("researchAllocationSpin");

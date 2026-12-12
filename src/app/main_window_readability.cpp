@@ -3,7 +3,6 @@
 #include "suns/communications.hpp"
 #include "suns/propulsion.hpp"
 
-#include <QGraphicsScene>
 #include <QGroupBox>
 #include <QMenu>
 #include <QMenuBar>
@@ -270,12 +269,7 @@ void MainWindow::installFleetReadabilityPolish()
     refreshTimer->setSingleShot(true);
     refreshTimer->setInterval(0);
     connect(refreshTimer, &QTimer::timeout, this, refresh);
-    connect(scene_, &QGraphicsScene::changed, this, [this, refreshTimer](const QList<QRectF>&) {
-        if (!shuttingDown_) refreshTimer->start();
-    });
-    connect(scene_, &QGraphicsScene::selectionChanged, this, [this, refreshTimer] {
-        if (!shuttingDown_) refreshTimer->start();
-    });
+    connect(this, &MainWindow::controlsChanged, refreshTimer, [refreshTimer] { refreshTimer->start(); });
     refresh();
 }
 

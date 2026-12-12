@@ -2,39 +2,128 @@
 
 ## Order editing on mature campaigns
 
-Draft orders reuse the received player view. The accepted plan still changes
-with the orders. Turn, player and document changes refresh received evidence
-through the normal state boundary, including a different save at the same turn.
-Route target and scanner panels read the contacts and sensor reports already
-in that view. The accepted plan shares communication queries while it prepares
-current manifests, then installs those manifests together.
+The session shares three read-only inputs between workspace windows.
 
-Closed engineering, base, specimen, probe and visitor docks refresh when they
-open. Drawing the map and updating an unrelated order no longer rebuild those
-closed tools. A map click that selects a star updates the destination draft
-immediately and refreshes the rest of the workspace with the resulting action.
+| Input | Consumers | Rebuild when |
+| --- | --- | --- |
+| Received player view | Reports, map, colony selection, command checks | New evidence, player, turn or document, including reload at the same turn |
+| Fleet plan | Cargo, route sources, contacts, movement preview | Orders affecting fleets or their services, or a new received state |
+| Production plan | Queue, Research, exotic materials, station queue | First reader after an order edit or replacement of the received view |
 
-When the pending orders are courses and panel-only edits, changing a route
-retains the star, fleet and scanner items. Its course lines, affected fleet
-tooltip and selection are refreshed. Mixed plans that can change the map use
-the complete rebuild. The route overlay retains segments whose geometry is
-unchanged. These changes use the [minimal estimates](minimal-ui-estimates.md)
-and the same order validation and turn rules.
+Both plans start from received evidence. Production replays all pending orders
+in their original sequence, so a transfer is applied once and a later transfer
+cannot retroactively change an earlier admission decision. Panel edits retain
+valid movement data. Replacing or withdrawing a research order uses the same
+invalidation path as adding one. Avoid holding references to projections across
+a modal dialog or a callback that can replace the document.
+
+Selecting another friendly fleet updates the highlighted marker, labels and
+courses. Editing a course retains the background and scanner items when the
+rest of the plan consists of courses, panel orders, renames or splits of other
+fleets. A split of the edited source, a possible merge or transit, and a stale
+scene revision still trigger a full redraw. Map overlays follow scene
+construction, mode selection and the stock scale. Repainting the viewport
+or hovering a marker does not recalculate radio links or planet portraits.
+
+Closed tools can wait for their next opening. The transport editor also checks
+the displayed revision before saving. A same-turn import can reuse a line ID
+and revision with a different stop list, so the editor compares the loaded
+stops before retaining local edits.
+
+The simulation uses immutable equipment ratings and reads ship stacks
+directly for maxima. Radio routes can be shared by reports from the same
+receiver during one observation pass. A communication query scope ends before
+changing the network. Held reports, emission channels and delivery times
+remain part of the simulation. The UI continues to use
+[minimal estimates](minimal-ui-estimates.md).
+
+### Repeating a late-game measurement
+
+Build the optional probe on both revisions with the same compiler options,
+Qt version and probe source. Run one process at a time after builds finish.
+
+```sh
+cmake --build build --target suns_ui_performance_probe
+QT_QPA_PLATFORM=offscreen build/tests/suns_ui_performance_probe --save "$SAVE" --idle-ms 500
+```
+
+The probe opens a temporary copy, works through the editor and verifies a
+temporary save by reading it back. It measures Factory Add, Move Up, coordinate
+waypoint insertion and removal, selection, research and file operations. Use
+only rows with `performed=1`. Compare medians of repeated runs. `sync_ms`
+covers the call itself, while `queued_wall_ms` includes a 20 ms event-loop
+window for deferred work. Neither measures physical display latency.
+Regression tests check identities, orders, telemetry and received data without
+machine-specific timing thresholds.
+
+### Measurements on 12 December 2026
+
+Linux, GCC 14.2, Qt 6.8.2 offscreen, Debug with assertions enabled. The same
+probe source ran five times per build, alternating main at `0fe9249` and the
+updated build on a late campaign. The table gives medians in milliseconds.
+The event-loop column includes the probe's 20 ms window.
+
+| Action | Main sync | Updated sync | Main with event loop | Updated with event loop |
+| --- | ---: | ---: | ---: | ---: |
+| Open save | 562.5 | 187.8 | 676.1 | 304.2 |
+| Select system | 9.7 | 5.3 | 36.6 | 44.3 |
+| Select fleet | 62.1 | 22.8 | 105.3 | 51.3 |
+| Queue Factory | 39.8 | 14.7 | 77.1 | 35.3 |
+| Move Up | 40.0 | 12.6 | 60.5 | 33.4 |
+| Add waypoint | 104.2 | 31.8 | 136.6 | 60.3 |
+| Remove waypoint | 103.6 | 28.9 | 142.7 | 57.7 |
+| Open Research | 132.1 | 38.4 | 190.9 | 90.6 |
+| Change research allocation | 151.8 | 15.7 | 186.3 | 49.6 |
+| Write temporary save | 50.6 | 53.3 | 71.2 | 73.7 |
+
+The individual system click took longer with the event-loop window. A
+separate run stepped through 27 consecutive systems, processing Qt events
+15 times per selection and allowing a short pause between selections.
+Excluding the first two, median elapsed time was 79.8 ms on main and 47.5 ms
+after the changes. The temporary writes varied widely and showed no consistent
+speedup. All temporary files passed readback.
+
+A separate Turn Messages check with all turns visible measured 357.2 and
+6.4 ms of CPU time for five successive selections, respectively. Rebuilding
+the full list took 131.5 and 34.0 ms. These are medians over five batches.
+
+For two late-game inputs, resolving a single controlled turn including
+computer orders took 3.02 and 2.69 seconds on main, then 0.36 and 0.31
+seconds after the changes (median of three runs each). The serialized next
+state and emitted events matched byte for byte between builds on both inputs.
+No campaign files are required by the regression tests.
+
+### Remaining costs and review checks
+
+* A full scene rebuild still creates graphics items for every visible system
+  and fleet. Check the slow path for interacting split, gate and merge orders
+  before extending the list of edits that can reuse the scene.
+* The session keeps separate full states for fleet and production projections.
+  This trades memory for fewer replays. Measure peak memory as well as redraw
+  time before adding another projection. The simulation and UI use the same
+  admission rules and must keep the received state separate from host truth.
+* Turn Messages still builds a row for every matching report. Opening a very
+  large unfiltered history and saving the host archive both scale with that
+  history. A large archive test covers file integrity. UI latency at the
+  maximum archive size remains unmeasured.
+* The local probe exercises Linux Qt offscreen. Native Windows painting, font
+  layout and high DPI can change the visible delay. Use the same diagnostics
+  on a native build for platform-specific performance reports.
 
 ## Late-campaign system selection — 3 November 2026, #265/#266
 
 MainWindow separates selection redraws from state/order boundaries. Selecting a
 star cannot invalidate the physical logistics/movement/ETA projections: their
 inputs are game state, player and accepted pending orders, not the selected star.
-A selected-fleet change still rebuilds geometry such as sensor/route overlays,
-while reusing unchanged physical projections.
+The original implementation rebuilt the scene for fleet changes. The current
+selection path above updates existing markers and courses.
 
 A queued selection refresh keeps existing map objects when the rendered planning
 revision and selected fleet still match. It updates star highlights, label
 placement and system/production/route panels. Scene selection signals are blocked
 during highlight restoration, preventing recursive selection redraws. Load/new
-campaign/turn/order changes use the normal invalidating rebuild; changing a fleet
-forces a geometry rebuild. Coalesced callbacks always read current selection.
+campaign/turn changes use the normal invalidating rebuild. Coalesced callbacks
+always read current selection.
 
 A received-player projection is shared by related panel/route/map readers. It is
 keyed by planning revision, player and turn, and explicitly refreshed at control

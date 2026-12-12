@@ -7,11 +7,15 @@
 #include <QLabel>
 #include <QDockWidget>
 #include <QListWidget>
+#include <QPersistentModelIndex>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QGraphicsScene>
 #include <QGraphicsItem>
 #include <QFile>
+#include <QFileDialog>
+#include <QMessageBox>
+#include <QTimer>
 #include <QDataStream>
 #include <QTemporaryDir>
 #include <QSettings>
@@ -24,6 +28,7 @@ struct MainWindowTestAccess {
     static const auto& pending(MainWindow& w){return w.pendingOrders_;}
     static const auto& state(MainWindow& w){return w.state_;}
     static bool load(MainWindow& w,const QString& path){return w.loadGameFromPath(path);}
+    static void importOrders(MainWindow& w){w.importTurnOrders();}
     static void refresh(MainWindow& w){emit w.routeProgramContextChanged(false);}
     static void draft(MainWindow& w){w.pendingOrders_.orders={MoveFleetOrder{1,{10,0},5},SetTransportLineOrder{line_spec()},AssignTransportLineOrder{1,1}};w.pendingDescriptions_={"Move","Define","Assign"};w.selectFleetForRouteProgram(1);w.rebuildScene();}
     static int overlays(MainWindow& w){int count=0;for(const auto* i:w.scene_->items())count+=i->data(0).toString()=="transportLine";return count;}
@@ -314,7 +319,12 @@ void controls() {
     w.findChild<QSpinBox*>("transportLineMinimum")->setValue(40);
     auto* source=w.findChild<QComboBox*>("transportLineSource");source->setCurrentIndex(source->findData(2u));
     auto* target=w.findChild<QComboBox*>("transportLineDestination");target->setCurrentIndex(target->findData(1u));
+    auto* selection=w.findChild<QComboBox*>("transportLineSelection");
+    int resets=0;
+    const auto observed=QObject::connect(selection->model(),&QAbstractItemModel::rowsRemoved,[&]{++resets;});
     w.findChild<QPushButton*>("transportLineSave")->click();
+    QObject::disconnect(observed);
+    assert(resets==1 && selection->currentData().toUInt()==1);
     assert(MainWindowTestAccess::pending(w).orders.size()==1);
     const auto& define=std::get<SetTransportLineOrder>(MainWindowTestAccess::pending(w).orders[0]);assert(define.value.id==1 && define.value.source==2 && define.value.sourceReserve==10 && define.value.departureMinimum==40);
     w.findChild<QPushButton*>("transportLineAssign")->click();
@@ -447,6 +457,67 @@ void multi_stop_controls_and_roundtrip(const QString& path) {
     {QFile file(path);assert(file.open(QIODevice::WriteOnly));file.write(old);}assert(read_save_game_file(path,loaded,error));
     assert(loaded.state.players[0].transportLines[0].spec.deliveries.empty() && loaded.state.players[0].transportLines[0].spec.destinationFleet==3);
 }
+void imported_orders_replace_stop_drafts(const QString& path) {
+    auto state=multi_transport_world();
+    assert(set_transport_line(state,1,{multi_line()}) && assign_transport_line(state,1,{1,1}));
+    auto save=host(state);
+    auto line=multi_line();
+    line.revision=2;
+    line.deliveries.front().target=70;
+    save.pendingOrders.orders={SetTransportLineOrder{line}};
+    save.pendingDescriptions={"Set target to 70"};
+    QString error;
+    assert(write_save_game_file(path,save,error));
+    MainWindow editor;
+    assert(MainWindowTestAccess::load(editor,path));
+    MainWindow peer(editor.session());
+    for(auto* w:{&editor,&peer}) {
+        w->installTransportLines();
+        w->show();
+        w->findChild<QDockWidget*>("transportLinesDock")->show();
+        auto* selection=w->findChild<QComboBox*>("transportLineSelection");
+        selection->setCurrentIndex(selection->findData(1u));
+        assert(w->findChild<QListWidget*>("transportLineStops")->item(0)->text().contains("70 kt"));
+    }
+    auto* peerDock=peer.findChild<QDockWidget*>("transportLinesDock");
+    peerDock->hide();
+    // Two alternative plans for the same turn can reuse both line ID and revision.
+    auto packet=editor.session()->pendingTurnOrders();
+    std::get<SetTransportLineOrder>(packet.orders.orders.front()).value.deliveries.front().target=40;
+    packet.descriptions={"Set target to 40"};
+    const auto ordersPath=path+".sunsorders";
+    assert(write_turn_order_file(ordersPath,packet,error));
+    QTimer::singleShot(0,[ordersPath] {
+        auto* file=qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+        assert(file);
+        file->selectFile(ordersPath);
+        assert(QMetaObject::invokeMethod(file,"accept",Qt::DirectConnection));
+        QTimer::singleShot(0,[] {
+            auto* confirm=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            assert(confirm && confirm->standardButtons().testFlag(QMessageBox::Yes));
+            confirm->button(QMessageBox::Yes)->click();
+        });
+    });
+    MainWindowTestAccess::importOrders(editor);
+    peerDock->show();
+    QApplication::processEvents();
+    for(auto* w:{&editor,&peer}) {
+        const auto* stops=w->findChild<QListWidget*>("transportLineStops");
+        assert(stops->count()==1 && stops->item(0)->text().contains("40 kt"));
+    }
+    peer.findChild<QLineEdit*>("transportLineName")->setText("Renamed after import");
+    peer.findChild<QPushButton*>("transportLineSave")->click();
+    const auto& orders=MainWindowTestAccess::pending(editor);
+    assert(orders.orders.size()==2);
+    const auto& edited=std::get<SetTransportLineOrder>(orders.orders.back()).value;
+    assert(edited.name=="Renamed after import" && edited.deliveries==multi_line().deliveries);
+    // The first window has not yet processed the peer's queued notification.
+    editor.findChild<QPushButton*>("transportLineSave")->click();
+    assert(orders.orders.size()==2);
+    assert(editor.findChild<QLineEdit*>("transportLineName")->text()=="Renamed after import");
+    const auto resolved=TurnProcessor{}.process(state,{orders});
+    assert(resolved.fleets.front().routeTemplate.at(2).arrivalAction.destinationTarget==40);
+}
 void reload_resets_stop_drafts(const QString& path) {
     const auto savedLine=[](std::uint32_t target){
         auto state=multi_transport_world();auto line=multi_line();line.deliveries[0].target=target;
@@ -466,14 +537,25 @@ void reload_resets_stop_drafts(const QString& path) {
         auto* stops=w.findChild<QListWidget*>("transportLineStops");assert(stops->count()==1 && stops->item(0)->text().contains("70 kt"));
         stops->setCurrentRow(0);w.findChild<QSpinBox*>("transportLineExtraTarget")->setValue(90);
         w.findChild<QPushButton*>("transportLineUpdateStop")->click();
-        MainWindowTestAccess::refresh(w);assert(stops->item(0)->text().contains("90 kt")); // Ordinary polling keeps a live draft.
+        // Selecting a map object changes the route context, not the logistics draft.
+        const QPersistentModelIndex row(selection->model()->index(selection->currentIndex(),0));
+        auto* name=w.findChild<QLineEdit*>("transportLineName");name->setText("Editing before reload");
+        auto* warp=w.findChild<QSpinBox*>("transportLineWarp");warp->setValue(7);
+        MainWindowTestAccess::refresh(w);
+        assert(row.isValid() && name->text()=="Editing before reload" && warp->value()==7);
+        assert(stops->item(0)->text().contains("90 kt"));
         if(hidden)dock->hide();assert(dock->isVisible()!=hidden);
         assert(MainWindowTestAccess::load(w,file));
         // Reset must apply even before a hidden dock is opened again.
+        assert(!row.isValid() && name->text()!="Editing before reload" && warp->value()==multi_line().warp);
         assert(stops->count()==1 && stops->item(0)->text().contains(QString("%1 kt").arg(target)));
         dock->show();QApplication::processEvents();
         w.findChild<QLineEdit*>("transportLineName")->setText("Renamed after load");
+        int resets=0;
+        const auto observed=QObject::connect(selection->model(),&QAbstractItemModel::rowsRemoved,[&]{++resets;});
         w.findChild<QPushButton*>("transportLineSave")->click();
+        QObject::disconnect(observed);
+        assert(resets==1);
         const auto& orders=MainWindowTestAccess::pending(w);assert(orders.orders.size()==1);
         const auto& line=std::get<SetTransportLineOrder>(orders.orders[0]).value;
         assert(line.id==1 && line.deliveries.size()==1 && line.deliveries[0].target==target);
@@ -488,12 +570,15 @@ void reload_resets_stop_drafts(const QString& path) {
     MainWindow w;assert(MainWindowTestAccess::load(w,path+".latest"));w.installTransportLines();w.show();
     auto* dock=w.findChild<QDockWidget*>("transportLinesDock");dock->show();QApplication::processEvents();
     auto* selection=w.findChild<QComboBox*>("transportLineSelection");selection->setCurrentIndex(selection->findData(0u));
+    auto* name=w.findChild<QLineEdit*>("transportLineName");name->setText("Draft in another campaign");
+    auto* minimum=w.findChild<QSpinBox*>("transportLineMinimum");minimum->setValue(37);
     auto* extra=w.findChild<QComboBox*>("transportLineExtraDestination");extra->setCurrentIndex(extra->findData(3u));
     w.findChild<QSpinBox*>("transportLineExtraTarget")->setValue(90);w.findChild<QPushButton*>("transportLineAddStop")->click();
     auto* stops=w.findChild<QListWidget*>("transportLineStops");assert(stops->count()==1);dock->hide();
     assert(MainWindowTestAccess::load(w,path+".empty"));assert(stops->count()==0);
+    assert(name->text().isEmpty() && minimum->value()==0);
     dock->show();QApplication::processEvents();assert(stops->count()==0);
     w.findChild<QPushButton*>("transportLineAddStop")->click();assert(stops->count()==1);
     MainWindowTestAccess::refresh(w);assert(stops->count()==1);
 }
-int main(int argc,char** argv){QApplication app(argc,argv);QTemporaryDir dir;assert(dir.isValid());QSettings::setDefaultFormat(QSettings::IniFormat);QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,dir.path());reload_resets_stop_drafts(dir.filePath("reload.suns"));multi_stop_controls_and_roundtrip(dir.filePath("multi.suns"));installation_controls_and_persistence(dir.filePath("installation.suns"));destination_target_persistence_and_ui(dir.filePath("target.suns"));destination_target_remote_orders(dir.filePath("target-remote.suns"));destination_target_v104(dir.filePath("target-v104.suns"));received_statistics_roundtrip(dir.filePath("statistics.suns"));statistics_programme_orders_and_v103(dir.filePath("statistics-orders.suns"));persistence(dir.filePath("lines.suns"));load_policy_persistence(dir.filePath("policy.suns"));legacy_v102_line(dir.filePath("legacy102.suns"));computer_line_persistence(dir.filePath("computer.suns"));controls();manual_route_editor_override();std::cout<<"Transport line UI/save tests passed\n";}
+int main(int argc,char** argv){QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);QApplication app(argc,argv);QTemporaryDir dir;assert(dir.isValid());QSettings::setDefaultFormat(QSettings::IniFormat);QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,dir.path());imported_orders_replace_stop_drafts(dir.filePath("pending.suns"));reload_resets_stop_drafts(dir.filePath("reload.suns"));multi_stop_controls_and_roundtrip(dir.filePath("multi.suns"));installation_controls_and_persistence(dir.filePath("installation.suns"));destination_target_persistence_and_ui(dir.filePath("target.suns"));destination_target_remote_orders(dir.filePath("target-remote.suns"));destination_target_v104(dir.filePath("target-v104.suns"));received_statistics_roundtrip(dir.filePath("statistics.suns"));statistics_programme_orders_and_v103(dir.filePath("statistics-orders.suns"));persistence(dir.filePath("lines.suns"));load_policy_persistence(dir.filePath("policy.suns"));legacy_v102_line(dir.filePath("legacy102.suns"));computer_line_persistence(dir.filePath("computer.suns"));controls();manual_route_editor_override();std::cout<<"Transport line UI/save tests passed\n";}
