@@ -678,16 +678,17 @@ void attachRouteProgramDock(MainWindow& window)
             const auto index = sourceFleetCombo->count() - 1;
             sourceFleetCombo->setItemData(index, sourceFleetCombo->itemText(index), Qt::ToolTipRole);
         };
-        addHeading(window.selectedSystemFleetHeading());
+        const auto heading = window.selectedSystemFleetHeading();
+        addHeading(heading);
         for (const auto source : localSources) addSource(source, true);
-        if (!window.routeProgramTargetsAtSelectedSystem().empty() && sources.size() > localSources.size())
+        if (sources.size() > localSources.size() && !window.routeProgramTargetsAtSelectedSystem().empty())
             addHeading("Other fleets");
         for (const auto source : sources)
             if (std::find(localSources.begin(), localSources.end(), source) == localSources.end()) addSource(source, false);
-        sourceFleetCombo->setToolTip(window.selectedSystemFleetHeading()
+        sourceFleetCombo->setToolTip(heading
             + "\nOrbiting fleets appear first. Choosing a system keeps the current source fleet.");
         if (auto* context = window.findChild<QLabel*>("fleetSystemContext"))
-            context->setText(window.selectedSystemFleetHeading());
+            context->setText(heading);
         sourceFleetCombo->setCurrentIndex(sourceFleetCombo->findData(static_cast<quint32>(fleet)));
         sourceFleetCombo->setPlaceholderText(sources.empty() ? "No friendly fleets" : "Select a fleet");
         sourceFleetCombo->setEnabled(!sources.empty());

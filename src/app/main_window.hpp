@@ -218,6 +218,7 @@ private:
     static constexpr int workspaceLayoutVersion = 6;
     void rebuildScene(bool planningStateChanged = true);
     void rebuildSceneForOrderEdit(std::optional<FleetId> courseFleet = {});
+    void refreshAfterPanelEdit();
     void drawFleetCourses(const GameState&, const std::vector<Fleet>&);
     void finishSceneRefresh();
     void refreshDockOnContextChange(QDockWidget* dock, std::function<void()> refresh);
@@ -225,6 +226,7 @@ private:
     [[nodiscard]] const GameState& receivedPlayerState() const;
     [[nodiscard]] QGraphicsItem* mapObjectAtViewportPosition(const QPoint& position) const;
     void queueMapSelectionRebuild();
+    void refreshMapSelection();
     void showMapFleetPicker(const QVariantList& fleets, const QPoint& position, bool target, bool quick);
     void queueMapLabelRefresh();
     void refreshMapLabels();
@@ -286,7 +288,7 @@ private:
     void displayTurnMessage(QListWidgetItem* item, bool markRead);
     void updateTurnMessagesSummary();
     void openResearchDialog();
-    void refreshResearchPanel();
+    void refreshResearchPanel(bool refreshReceivedState = true);
     void refreshEmpireHistory();
     void refreshWormholes();
     void renderKnownWormholes();
@@ -469,6 +471,7 @@ private:
     QProgressBar* planetPopulationBar_{};
     QTreeWidget* fleetCompositionTree_{};
     QDialog* researchDialog_{};
+    std::uint64_t researchPanelRevision_{std::uint64_t(-1)};
     QLabel* researchSummary_{};
     QLabel* researchUnlock_{};
     QProgressBar* researchProgress_{};

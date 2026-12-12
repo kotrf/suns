@@ -1,5 +1,6 @@
 #include "game_session.hpp"
 #include "suns/communications.hpp"
+#include "suns/production.hpp"
 #include <algorithm>
 
 #ifdef SUNS_NETWORK_PLAY
@@ -175,10 +176,22 @@ const GameState& GameSession::receivedState() const
     if (!data_.receivedPlayerState || data_.receivedPlayerRevision != data_.planningRevision
         || data_.receivedPlayerId != data_.pendingOrders.player || data_.receivedPlayerState->turn != data_.state.turn) {
         data_.receivedPlayerState = make_player_view(data_.state, data_.pendingOrders.player).state;
+        data_.productionState.reset();
         data_.receivedPlayerRevision = data_.planningRevision;
         data_.receivedPlayerId = data_.pendingOrders.player;
     }
     return *data_.receivedPlayerState;
+}
+const GameState& GameSession::productionState() const
+{
+    // Production and Research use the same ordered replay. Start from the
+    // received snapshot because replaying on plannedState would apply cargo twice.
+    const auto& received = receivedState();
+    if (!data_.productionState || data_.productionRevision != data_.planningRevision) {
+        data_.productionState = planned_production_state(received, data_.pendingOrders);
+        data_.productionRevision = data_.planningRevision;
+    }
+    return *data_.productionState;
 }
 const GameState& GameSession::plannedState() const
 {
@@ -196,7 +209,7 @@ const GameState& GameSession::plannedState() const
             if (original != data_.state.fleets.end() && original->owner == data_.pendingOrders.player)
                 fleet.pendingCommands = original->pendingCommands; // Sent owner intent, never live physical manifests.
         }
-        data_.fleetPlanningState = projected_cargo_order_state(received,data_.pendingOrders,&data_.fleetPlanningBaseTransfers);
+        data_.fleetPlanningState = projected_cargo_order_state(std::move(received),data_.pendingOrders,&data_.fleetPlanningBaseTransfers);
         auto& planned = *data_.fleetPlanningState;
         std::vector<std::pair<std::size_t, FleetTelemetry>> telemetry;
         {

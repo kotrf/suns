@@ -3,14 +3,10 @@
 #include "suns/communications.hpp"
 
 #include <QBoxLayout>
-#include <QGraphicsScene>
 #include <QLabel>
-#include <QList>
 #include <QPushButton>
-#include <QRectF>
 #include <QStatusBar>
 #include <QString>
-#include <QTimer>
 
 #include <algorithm>
 
@@ -119,12 +115,9 @@ void MainWindow::installCommunicationStatus()
         }
     };
 
-    connect(scene_, &QGraphicsScene::selectionChanged, summary, refresh);
-    connect(scene_, &QGraphicsScene::changed, summary, [refresh](const QList<QRectF>&) { refresh(); });
+    // A repaint or a hover cannot change the selected fleet's radio link.
+    // Selection, orders and turn changes all publish a completed context.
     connect(this, &MainWindow::routeProgramContextChanged, summary, [refresh](bool) { refresh(); });
-    connect(endTurnButton_, &QPushButton::clicked, summary, [summary, refresh] {
-        QTimer::singleShot(0, summary, refresh);
-    });
     refresh();
 }
 

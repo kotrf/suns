@@ -2878,10 +2878,10 @@ bool remap_fleet_references(Order& order, const std::map<FleetId, FleetId>& alia
 }
 } // namespace
 
-GameState projected_cargo_order_state(const GameState& current, const PlayerOrders& pending,
+GameState projected_cargo_order_state(GameState current, const PlayerOrders& pending,
     std::vector<PlannedBaseCargoTransfer>* deferred)
 {
-    return project_order_boundary(current,pending,nullptr,{},deferred);
+    return project_order_boundary(std::move(current),pending,nullptr,{},deferred);
 }
 
 std::optional<double> projected_orbital_dock_departure_fuel(

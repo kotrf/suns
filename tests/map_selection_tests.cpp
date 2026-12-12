@@ -462,6 +462,14 @@ int main(int argc, char** argv)
     movePointer(hoverPosition + QPoint(40, 40));
     assert(!hoverLabel->isVisible());
 
+    // Switching fleets keeps the marker, while updating its label even without a hover.
+    hoverLabel->setData(9001, "original");
+    assert(window.selectFleetForRouteProgram(2));
+    assert(window.routeProgramScene()->items().contains(hoverLabel));
+    assert(hoverLabel->data(9001).toString() == "original" && hoverLabel->isVisible());
+    assert(window.selectFleetForRouteProgram(1));
+    assert(!hoverLabel->isVisible());
+
     // Dense-map labels are placed without covering each other, and both glyphs
     // and text keep their screen dimensions when zoom changes.
     MainWindowTestAccess::dense(window);

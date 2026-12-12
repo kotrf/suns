@@ -50,11 +50,11 @@ void MainWindow::openStationDetails()
 
 void MainWindow::openStationDesigner()
 {
-    const auto* selected=selectedPlanet();
-    if(!selected || selected->owner!=pendingOrders_.player) return;
-    const PlanetId planetId=selected->id;
-    const auto known=projected_cargo_order_state(make_player_view(state_,pendingOrders_.player).state,pendingOrders_);
-    const auto* receivedPlanet = find_planet(known, planetId);
+    const auto revision = planningRevision_;
+    const auto known = projected_cargo_order_state(receivedPlayerState(), pendingOrders_);
+    const auto* selected = selection_.star ? find_planet_at_star(known, *selection_.star) : nullptr;
+    if (!selected || selected->owner != pendingOrders_.player) return;
+    const PlanetId planetId = selected->id;
     const bool native = native_orbital_race(known, pendingOrders_.player);
     if (orbital_base_at(known,planetId)) {
         installOrbitalBases();
@@ -121,7 +121,7 @@ void MainWindow::openStationDesigner()
         const auto minerals=station_mineral_cost(fit); const auto& spec=station_hull_spec(fit.hull);
         const bool available=station_loadout_available(known,pendingOrders_.player,fit);
         const StationConstruction proposed{fit,work.refitStation};
-        const bool housingBlocked=receivedPlanet && station_refit_over_capacity(known,*receivedPlanet,proposed);
+        const bool housingBlocked=station_refit_over_capacity(known,*selected,proposed);
         preview->setText(QString("Armor %1 • Shields %2 • Slots: %3 weapon / %4 defense / %5 electronics\nCost %6 production • I %7 / B %8 / G %9 kt\n%10")
             .arg(station_armor(draft),0,'f',0).arg(station_shields(draft),0,'f',0).arg(spec.weapons).arg(spec.defenses).arg(spec.electronics)
             .arg(station_build_cost(fit)).arg(minerals.ironium).arg(minerals.boranium).arg(minerals.germanium)
@@ -133,16 +133,16 @@ void MainWindow::openStationDesigner()
                 .arg(gateLimits(*gate), find_player(known,pendingOrders_.player)->race.primaryTrait == PrimaryRaceTrait::StargateSpecialist
                     ? "Minerals and colonists are allowed; loaded mass counts."
                     : "Generalist: no minerals or colonists aboard."));
-        if (receivedPlanet) if (const auto dose = native_orbital_radiation_status(known,
-            pendingOrders_.player, receivedPlanet->star, receivedPlanet->nativeOrbit.population, fit))
+        if (const auto dose = native_orbital_radiation_status(known,
+            pendingOrders_.player, selected->star, selected->nativeOrbit.population, fit))
             preview->setText(preview->text() + "\n" + native_orbital_radiation_text(*dose)
                 + "\nThis protection takes effect when construction or refitting completes.");
-        if (native && receivedPlanet) {
+        if (native) {
             const auto capacity=native_orbital_capacity(fit.hull);
             preview->setText(preview->text()+QString("\nResidents after accepted cargo: %1 / %2 housing.")
-                .arg(qulonglong(receivedPlanet->nativeOrbit.population)).arg(qulonglong(capacity)));
+                .arg(qulonglong(selected->nativeOrbit.population)).arg(qulonglong(capacity)));
             preview->setText(preview->text()+(housingBlocked
-                ? QString(" Evacuate at least %1 residents before choosing this hull.").arg(qulonglong(receivedPlanet->nativeOrbit.population-capacity))
+                ? QString(" Evacuate at least %1 residents before choosing this hull.").arg(qulonglong(selected->nativeOrbit.population-capacity))
                 : QString(" Paid refits preserve residents and support kits; new housing activates on completion.")));
         }
         queue->setEnabled(available && !existingQueued && !housingBlocked);
@@ -204,10 +204,10 @@ void MainWindow::openStationDesigner()
     connect(fuel,&QCheckBox::toggled,&dialog,[&](bool) { refresh(); });
     connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
     connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
-    if(dialog.exec()!=QDialog::Accepted) return;
+    if (dialog.exec() != QDialog::Accepted || planningRevision_ != revision) return;
     work.loadout=capture();
     if(!station_loadout_available(known,pendingOrders_.player,work.loadout) || existingQueued
-        || !receivedPlanet || !station_construction_valid(known,*receivedPlanet,work)) return;
+        || !station_construction_valid(known,*selected,work)) return;
     const auto description=QString("%1 %2 at %3 (%4 production)")
         .arg(work.refitStation ? "Refit" : "Build").arg(station_hull_spec(work.loadout.hull).name)
         .arg(QString::fromStdString(selected->name)).arg(station_build_cost(work.loadout));

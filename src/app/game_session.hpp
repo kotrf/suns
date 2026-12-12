@@ -36,6 +36,7 @@ public:
     const GameState& state() const { return data_.state; }
     const GameState& receivedState() const;
     const GameState& plannedState() const;
+    const GameState& productionState() const;
     bool select(WorkspaceSelectionContext selection, QObject* origin = nullptr);
     const PlayerOrders& pendingOrders() const { return data_.pendingOrders; }
     const WorkspaceSelectionContext& selection() const { return data_.selection; }
@@ -104,6 +105,8 @@ private:
         mutable std::optional<GameState> receivedPlayerState;
         mutable std::uint64_t receivedPlayerRevision{std::uint64_t(-1)};
         mutable PlayerId receivedPlayerId{};
+        mutable std::optional<GameState> productionState;
+        mutable std::uint64_t productionRevision{std::uint64_t(-1)};
         mutable std::uint64_t fleetPlanningRevision{std::uint64_t(-1)};
         mutable std::optional<GameState> fleetPlanningState;
         mutable std::vector<PlannedBaseCargoTransfer> fleetPlanningBaseTransfers;

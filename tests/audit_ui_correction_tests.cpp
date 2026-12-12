@@ -79,7 +79,8 @@ int main(int argc,char** argv){
  auto third=refuel.planets[1];third.id=3;third.star=3;refuel.planets.push_back(third);refuel.stars.push_back({3,"Further target",{5050,0},StarClass::Yellow});
  refuel.planets[1].owner=1;refuel.planets[1].population=1000;
  refuel.orbitalStations.push_back({2,1,2,"Remote refueling station",OrbitalStationHullType::OrbitalDock,{OrbitalStationModule::Shipyard,OrbitalStationModule::RefuelingDepot}});refuel.nextOrbitalStationId=3;
- queue_survey_report(refuel,1,2,0,{0,0},refuel.turn,SurveyLevel::DeepSurvey);queue_survey_report(refuel,1,3,0,{0,0},refuel.turn,SurveyLevel::DeepSurvey);deliver_due_survey_reports(refuel);
+ queue_survey_report(refuel,1,2,0,{0,0},refuel.turn,SurveyLevel::DeepSurvey);queue_survey_report(refuel,1,3,0,{0,0},refuel.turn,SurveyLevel::DeepSurvey);
+ (void)deliver_due_survey_reports(refuel);
  orbital_test::acknowledge(refuel);ship.telemetry.warp=ship.warp;ship.telemetry.arrivalAction=ship.arrivalAction;ship.telemetry.waypointQueue=ship.waypointQueue;MainWindowTestAccess::set(w,refuel);
  const auto liveForecast=w.selectedFleetRouteProgramEstimate();std::cout<<"REFUEL LIVE "<<liveForecast.toStdString()<<"\n";
  auto lost=refuel;lost.pendingStationContacts.push_back({lost.orbitalStations.front(),lost.turn,lost.turn+34});lost.orbitalStations.clear();MainWindowTestAccess::change(w,lost);
