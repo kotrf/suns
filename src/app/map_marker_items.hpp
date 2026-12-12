@@ -18,6 +18,7 @@ inline constexpr int kMapLabelStar = 5;
 class OrbitRingItem final : public QGraphicsItem {
 public:
     OrbitRingItem(StarId star, QColor color, bool selected, QGraphicsItem* parent);
+    void setFleetSelected(bool selected);
     [[nodiscard]] QRectF boundingRect() const override;
     [[nodiscard]] QPainterPath shape() const override;
     void paint(QPainter*, const QStyleOptionGraphicsItem*, QWidget*) override;
@@ -30,6 +31,7 @@ class FleetMarkerItem final : public QGraphicsItem {
 public:
     FleetMarkerItem(FleetId fleet, QColor color, bool selected, const QString& name,
         std::function<void()> labelVisibilityChanged);
+    void setFleetSelected(bool selected);
     [[nodiscard]] QRectF boundingRect() const override;
     [[nodiscard]] QPainterPath shape() const override;
     void paint(QPainter*, const QStyleOptionGraphicsItem*, QWidget*) override;

@@ -220,11 +220,7 @@ std::vector<FleetWaypoint> routeLegs(const MoveFleetOrder& route)
 
 FleetId MainWindow::selectedFleetForRouteProgram() const
 {
-    const auto* authoritativeFleet = selectedFleet();
-    const auto visibleFleetStorage = authoritativeFleet
-        ? std::optional<Fleet>{fleet_player_view(state_, *authoritativeFleet)}
-        : std::nullopt;
-    const auto* fleet = visibleFleetStorage ? &*visibleFleetStorage : nullptr;
+    const auto* fleet = selectedFleet();
     return fleet ? fleet->id : 0;
 }
 
@@ -247,7 +243,7 @@ std::uint8_t MainWindow::selectedFleetSuggestedWarpForRouteProgram() const
         : std::nullopt;
     const auto* fleet = visibleFleetStorage ? &*visibleFleetStorage : nullptr;
     if (!fleet) return 1;
-    const auto maxWarp = selectedFleetMaxWarpForRouteProgram();
+    const auto maxWarp = fleet_max_warp(state_, *fleet);
     return maxWarp == 0 ? 1 : std::clamp<std::uint8_t>(fleet->warp, 1, kMaxWarp);
 }
 
@@ -511,11 +507,15 @@ std::vector<FleetId> MainWindow::ownedFleetsAtSelectedSystem() const
     const auto* star = selectedStar();
     if (!star) return {};
     std::vector<FleetId> fleets;
-    for (const auto id : availableOwnedFleetsForRouteProgram()) {
-        const auto* fleet = findFleet(fleetPlanningState(), id);
-        if (fleet && same_position(fleet_player_view(state_, *fleet).position, star->position))
-            fleets.push_back(id);
+    for (const auto& fleet : fleetPlanningState().fleets) {
+        if (fleet.owner != pendingOrders_.player) continue;
+        // A pending wormhole transit can override the usual reported position.
+        const auto position = state_.wormholeTransits.empty()
+            ? projected_fleet_position(state_, fleet) : fleet_player_view(state_, fleet).position;
+        if (same_position(position, star->position)) fleets.push_back(fleet.id);
     }
+    std::sort(fleets.begin(), fleets.end());
+    fleets.erase(std::unique(fleets.begin(), fleets.end()), fleets.end());
     return fleets;
 }
 
@@ -615,8 +615,9 @@ bool MainWindow::selectFleetForRouteProgram(FleetId fleetId)
     if (selection_.fleet == fleetId) return true;
     warpControlFleetId_.reset();
     logisticsControlFleetId_.reset();
-    if (!selectWorkspaceObject(2, fleetId)) return false;
-    rebuildScene(false);
+    // The synchronous scene refresh publishes the new editor context once.
+    if (!selectWorkspaceObject(2, fleetId, false)) return false;
+    refreshMapSelection();
     return true;
 }
 

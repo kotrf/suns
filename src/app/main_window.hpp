@@ -16,6 +16,7 @@
 #include <QVariant>
 
 #include <functional>
+#include <map>
 #include <optional>
 #include <set>
 #include <vector>
@@ -218,6 +219,7 @@ private:
     static constexpr int workspaceLayoutVersion = 6;
     void rebuildScene(bool planningStateChanged = true);
     void rebuildSceneForOrderEdit(std::optional<FleetId> courseFleet = {});
+    void refreshAfterPanelEdit();
     void drawFleetCourses(const GameState&, const std::vector<Fleet>&);
     void finishSceneRefresh();
     void refreshDockOnContextChange(QDockWidget* dock, std::function<void()> refresh);
@@ -225,6 +227,7 @@ private:
     [[nodiscard]] const GameState& receivedPlayerState() const;
     [[nodiscard]] QGraphicsItem* mapObjectAtViewportPosition(const QPoint& position) const;
     void queueMapSelectionRebuild();
+    void refreshMapSelection();
     void showMapFleetPicker(const QVariantList& fleets, const QPoint& position, bool target, bool quick);
     void queueMapLabelRefresh();
     void refreshMapLabels();
@@ -282,11 +285,11 @@ private:
     void refreshPlanetPolish();
     void appendTurnMessages(const std::vector<GameEvent>& events);
     void resetTurnMessages();
-    void refreshTurnMessages();
+    void refreshTurnMessages(bool ageOnly = false);
     void displayTurnMessage(QListWidgetItem* item, bool markRead);
     void updateTurnMessagesSummary();
     void openResearchDialog();
-    void refreshResearchPanel();
+    void refreshResearchPanel(bool refreshReceivedState = true);
     void refreshEmpireHistory();
     void refreshWormholes();
     void renderKnownWormholes();
@@ -396,6 +399,7 @@ private:
     bool sessionPanelsRefresh_{};
     bool sessionSelectionRefresh_{};
     bool sessionMessagesRefresh_{};
+    bool sessionMessageAgeRefresh_{};
     bool sessionMetadataRefresh_{};
     bool sessionDocumentRefresh_{};
     bool mapExpanded_{};
@@ -409,6 +413,14 @@ private:
     std::set<std::uint64_t>& readTurnMessageIds_;
     std::set<QString> hiddenTurnMessageClasses_;
     std::size_t hiddenTurnMessagesCount_{};
+    std::optional<std::uint64_t> oldestVisibleReportTurn_;
+    std::map<std::uint64_t, std::size_t> hiddenReportsByTurn_;
+    struct ReportNames {
+        std::map<FleetId, std::string> fleets;
+        std::map<PlanetId, std::string> planets;
+        std::map<ShipDesignId, std::string> designs;
+        bool operator==(const ReportNames&) const = default;
+    } reportNames_;
     QPointer<ShipDesignerDialog> shipDesigner_;
     QPointer<TechnologyCatalogDialog> technologyCatalog_;
     QPointer<QDialog> colonyTemplatesDialog_;
@@ -470,6 +482,7 @@ private:
     QProgressBar* planetPopulationBar_{};
     QTreeWidget* fleetCompositionTree_{};
     QDialog* researchDialog_{};
+    std::uint64_t researchPanelRevision_{std::uint64_t(-1)};
     QLabel* researchSummary_{};
     QLabel* researchUnlock_{};
     QProgressBar* researchProgress_{};

@@ -29,13 +29,14 @@ struct WorkspaceSelectionContext {
 class GameSession final : public QObject {
     Q_OBJECT
 public:
-    enum class Change { Planning, Panels, Selection, Messages, Metadata, Document };
+    enum class Change { Planning, Panels, Selection, Messages, MessageAge, Metadata, Document };
     Q_ENUM(Change)
     GameSession();
     ~GameSession() override;
     const GameState& state() const { return data_.state; }
     const GameState& receivedState() const;
     const GameState& plannedState() const;
+    const GameState& productionState() const;
     bool select(WorkspaceSelectionContext selection, QObject* origin = nullptr);
     const PlayerOrders& pendingOrders() const { return data_.pendingOrders; }
     const WorkspaceSelectionContext& selection() const { return data_.selection; }
@@ -104,6 +105,8 @@ private:
         mutable std::optional<GameState> receivedPlayerState;
         mutable std::uint64_t receivedPlayerRevision{std::uint64_t(-1)};
         mutable PlayerId receivedPlayerId{};
+        mutable std::optional<GameState> productionState;
+        mutable std::uint64_t productionRevision{std::uint64_t(-1)};
         mutable std::uint64_t fleetPlanningRevision{std::uint64_t(-1)};
         mutable std::optional<GameState> fleetPlanningState;
         mutable std::vector<PlannedBaseCargoTransfer> fleetPlanningBaseTransfers;
@@ -113,7 +116,7 @@ private:
     void publishPlanning(Change, QObject* origin);
     void publishSelection(QObject* origin);
     void publishMetadata(QObject* origin);
-    void publishMessages(QObject* origin);
+    void publishMessages(QObject* origin, bool ageOnly = false);
     void replaceDocument(QObject* origin);
 #ifdef SUNS_NETWORK_PLAY
     void setNetworkClient(std::unique_ptr<NetworkClient>);

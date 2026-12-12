@@ -16,6 +16,7 @@ void MainWindow::scheduleSessionRefresh(GameSession::Change change)
     case GameSession::Change::Panels: sessionPanelsRefresh_ = true; break;
     case GameSession::Change::Selection: sessionSelectionRefresh_ = true; break;
     case GameSession::Change::Messages: sessionMessagesRefresh_ = true; break;
+    case GameSession::Change::MessageAge: sessionMessageAgeRefresh_ = true; break;
     case GameSession::Change::Metadata: sessionMetadataRefresh_ = true; break;
     case GameSession::Change::Document: sessionDocumentRefresh_ = true; break;
     }
@@ -31,6 +32,7 @@ void MainWindow::scheduleSessionRefresh(GameSession::Change change)
         const bool panels = std::exchange(sessionPanelsRefresh_, false);
         const bool selection = std::exchange(sessionSelectionRefresh_, false);
         const bool messages = std::exchange(sessionMessagesRefresh_, false);
+        const bool messageAge = std::exchange(sessionMessageAgeRefresh_, false);
         const bool metadata = std::exchange(sessionMetadataRefresh_, false);
         if (document) {
             cancelRouteProgramMapTargetPick();
@@ -68,6 +70,7 @@ void MainWindow::scheduleSessionRefresh(GameSession::Change change)
             queueMapSelectionRebuild();
         } else if (metadata) updateControls(false);
         if (document || messages) refreshTurnMessages();
+        else if (messageAge) refreshTurnMessages(true);
     });
 }
 } // namespace suns

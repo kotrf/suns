@@ -6,7 +6,6 @@
 #include <QAction>
 #include <QDialog>
 #include <QDialogButtonBox>
-#include <QGraphicsScene>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -215,7 +214,7 @@ void MainWindow::installPlanetPolish()
         }
     }
 
-    connect(scene_, &QGraphicsScene::changed, this, [this](const QList<QRectF>&) {
+    connect(this, &MainWindow::controlsChanged, this, [this] {
         if (shuttingDown_ || planetPolishRefreshPending_) return;
         planetPolishRefreshPending_ = true;
         QTimer::singleShot(0, this, [this] {
@@ -236,7 +235,14 @@ void MainWindow::refreshPlanetPolish()
     const auto* planet = star ? find_planet_at_star(received, star->id) : nullptr;
     if(!minerals->property("mapScaleConnected").toBool()) {
         minerals->setProperty("mapScaleConnected",true);
-        connect(minerals,&MineralStockPanel::stockScaleChanged,this,[this]{applyMapDisplayMode();});
+        connect(minerals, &MineralStockPanel::stockScaleChanged, this, [this] {
+            if (shuttingDown_ || mapDisplayMode_ != 4 || mapDisplayApplyPending_) return;
+            mapDisplayApplyPending_ = true;
+            QTimer::singleShot(0, this, [this] {
+                mapDisplayApplyPending_ = false;
+                if (!shuttingDown_ && mapDisplayMode_ == 4) applyMapDisplayMode();
+            });
+        });
     }
     minerals->setMinerals(planet ? mineral_display_data(received, fleetPlanningState(), pendingOrders_.player, planet->id) : MineralDisplayData{}, received.turn);
     const auto level = star ? survey_level(received, pendingOrders_.player, star->id) : SurveyLevel::Detected;
