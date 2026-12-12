@@ -49,7 +49,14 @@ void MainWindow::installTransportLines() {
     auto* upStop=button("transportLineStopUp","Move selected recipient up");
     auto* downStop=button("transportLineStopDown","Move selected recipient down");
     // An unset selection also invalidates a draft for New line (ID zero).
-    struct StopDraft {std::optional<TransportLineId> selected;std::vector<TransportDeliveryStop> values;};
+    struct StopDraft {
+        std::optional<TransportLineId> selected;
+        std::optional<TransportLineId> created;
+        std::uint64_t lineRevision{};
+        std::vector<TransportDeliveryStop> original;
+        std::vector<TransportDeliveryStop> values;
+        std::optional<std::uint64_t> displayedRevision;
+    };
     auto draft=std::make_shared<StopDraft>();
     const auto paintStops=[=] {
         const auto selected=stops->currentRow();stops->clear();
@@ -92,26 +99,41 @@ void MainWindow::installTransportLines() {
     auto* roster=new QListWidget(body);roster->setObjectName("transportLineRoster");layout->addWidget(roster);
     auto* overlay=new QCheckBox("Show registered transport lines on map",body);overlay->setChecked(true);layout->addWidget(overlay);
     auto* scroll=new QScrollArea(dock);scroll->setWidgetResizable(true);scroll->setWidget(body);dock->setWidget(scroll);addDockWidget(Qt::RightDockWidgetArea,dock);dock->hide();menuBar()->addAction(dock->toggleViewAction());
+    // Only explicit commands request fresh evidence. Rendering uses the same
+    // received snapshot as the rest of the workspace and replays intent once.
     const auto received=[this]{return make_player_view(state_,pendingOrders_.player);};
-    const auto intent=[this,received] {
-        auto view=received();
+    struct LineIntent {TransportLineId lastTransportLineId;std::vector<TransportLine> transportLines;};
+    const auto intent=[this](const PlayerView& view) {
+        const auto& owner=view.state.players.front();
+        std::optional<GameState> plan;
         for(const auto& order:pendingOrders_.orders) {
-            if(const auto fleet=transport_manual_override(order))release_transport_assignment(view.state,view.player,*fleet);
-            if(const auto* o=std::get_if<SetTransportLineOrder>(&order))(void)set_transport_line(view.state,view.player,*o);
-            else if(const auto* o=std::get_if<AssignTransportLineOrder>(&order))(void)assign_transport_line(view.state,view.player,*o);
+            const auto fleet=transport_manual_override(order);
+            const auto* definition=std::get_if<SetTransportLineOrder>(&order);
+            const auto* assignment=std::get_if<AssignTransportLineOrder>(&order);
+            if(!definition && !assignment && (!fleet || (!plan && owner.transportLines.empty())))continue;
+            if(!plan)plan.emplace(view.state);
+            if(fleet)release_transport_assignment(*plan,view.player,*fleet);
+            if(definition)(void)set_transport_line(*plan,view.player,*definition);
+            else if(assignment)(void)assign_transport_line(*plan,view.player,*assignment);
         }
-        return view.state.players.front();
+        const auto& p=plan?plan->players.front():owner;
+        return LineIntent{p.lastTransportLineId,p.transportLines};
     };
-    const auto selected=[=]()->std::optional<TransportLine> {
-        const auto p=intent();for(const auto& line:p.transportLines)if(line.spec.id==lines->currentData().toUInt())return line;
+    const auto selected=[lines](const LineIntent& p)->std::optional<TransportLine> {
+        for(const auto& line:p.transportLines)if(line.spec.id==lines->currentData().toUInt())return line;
         return {};
     };
+    const auto currentLine=[=]{return selected(intent(received()));};
     const auto refresh=[=,this] {
-        const auto view=received();const auto p=intent();const auto id=lines->currentData().toUInt();
+        const PlayerView view{pendingOrders_.player,receivedPlayerState()};
+        const auto p=intent(view);
+        const auto id=draft->created.value_or(lines->currentData().toUInt());
+        draft->created.reset();
+        draft->displayedRevision=planningRevision_;
         {const QSignalBlocker block(lines);lines->clear();lines->addItem("New line",0u);
             for(const auto& l:p.transportLines)lines->addItem(QString("#%1 %2%3").arg(l.spec.id).arg(QString::fromStdString(l.spec.name),l.spec.active?"":" (paused)"),l.spec.id);
             const auto at=lines->findData(id);lines->setCurrentIndex(at<0?0:at);}
-        const auto line=selected();
+        const auto line=selected(p);
         auto fill=[&](QComboBox* c,auto populate){const auto old=c->currentData();const QSignalBlocker block(c);c->clear();populate();const auto i=c->findData(old);if(i>=0)c->setCurrentIndex(i);};
         fill(source,[&]{for(const auto& planet:view.state.planets)if((planet.owner==view.player || (!planet.owner && survey_level(view.state,view.player,planet.star)>=SurveyLevel::GeologicalSurvey)))source->addItem(QString::fromStdString(planet.name),planet.id);});
         fill(destination,[&]{
@@ -122,7 +144,15 @@ void MainWindow::installTransportLines() {
         });
         fill(extraDestination,[&]{for(int i=0;i<destination->count();++i)extraDestination->addItem(destination->itemText(i),destination->itemData(i));});
         const auto selectedId=lines->currentData().toUInt();
-        if(draft->selected!=selectedId){draft->selected=selectedId;draft->values=line?line->spec.deliveries:std::vector<TransportDeliveryStop>{};}
+        // An imported plan can reuse both the line ID and its next revision.
+        // Keep unsaved edits only while the underlying stop list is unchanged.
+        if(draft->selected!=selectedId || (line && (draft->lineRevision!=line->spec.revision
+            || draft->original!=line->spec.deliveries))) {
+            draft->selected=selectedId;
+            draft->lineRevision=line?line->spec.revision:0;
+            draft->original=line?line->spec.deliveries:std::vector<TransportDeliveryStop>{};
+            draft->values=draft->original;
+        }
         paintStops();
         fill(fleets,[&]{for(const auto& f:view.state.fleets)if(f.owner==view.player && f.outpost==OutpostKind::None && fleet_cargo_capacity(view.state,f)>0)fleets->addItem(QString("#%1 %2").arg(f.id).arg(QString::fromStdString(f.name)),f.id);
             if(line)for(const auto& a:line->assignments)if(fleets->findData(a.fleet)<0)fleets->addItem(QString("Roster #%1 — no received contact").arg(a.fleet),a.fleet);
@@ -215,10 +245,24 @@ void MainWindow::installTransportLines() {
             roster->addItem(text);
         }
     };
-    const auto send=[this,refresh](Order order,const QString& text){appendPendingOrder(std::move(order),text);rebuildScene();refresh();};
+    const auto refreshIfChanged=[this,draft,refresh] {
+        if(draft->displayedRevision!=planningRevision_)refresh();
+    };
+    const auto send=[this,refreshIfChanged](Order order,const QString& text){
+        appendPendingOrder(std::move(order),text); // Already redraws and notifies visible docks.
+        refreshIfChanged();
+    };
     connect(lines,&QComboBox::currentIndexChanged,this,[=](int){refresh();});
     connect(save,&QPushButton::clicked,this,[=,this]{
-        const auto old=selected();const auto p=intent();TransportLineSpec d=old?old->spec:TransportLineSpec{};
+        // A peer's notification is deferred. Never send the previous form
+        // against the new plan in the meantime.
+        if(draft->displayedRevision!=planningRevision_) {
+            refresh();
+            status->setText("Orders changed in another window. Review the refreshed line before saving.");
+            return;
+        }
+        const auto view=received();const auto p=intent(view);const auto old=selected(p);
+        TransportLineSpec d=old?old->spec:TransportLineSpec{};
         if(old && d.revision==std::numeric_limits<std::uint64_t>::max())return;
         if(!old && p.lastTransportLineId==std::numeric_limits<TransportLineId>::max())return;
         if(!old && p.transportLines.size()>=kMaximumTransportLines){status->setText("Maximum 128 lines per empire");return;}
@@ -229,25 +273,35 @@ void MainWindow::installTransportLines() {
         d.warp=warp->value();d.cargo=TransportCargo(cargo->currentIndex());
         d.sourceReserve=reserve->value();d.departureMinimum=minimum->value();
         d.destinationTarget=target->value();d.deliveries=draft->values;
-        const auto error=transport_line_error(received(),d);if(!error.empty()){status->setText(QString::fromStdString(error));return;}
-        send(SetTransportLineOrder{d},"Define transport line "+QString::fromStdString(d.name));lines->setCurrentIndex(lines->findData(d.id));
+        const auto error=transport_line_error(view,d);if(!error.empty()){status->setText(QString::fromStdString(error));return;}
+        if(!old)draft->created=d.id; // Select it in the same refresh that adds the row.
+        send(SetTransportLineOrder{d},"Define transport line "+QString::fromStdString(d.name));
     });
-    connect(pause,&QPushButton::clicked,this,[=]{if(auto l=selected();l && l->spec.revision<std::numeric_limits<std::uint64_t>::max()) {
-        auto d=l->spec;++d.revision;d.active=!d.active;
-        if(d.active)if(const auto error=transport_line_error(received(),d);!error.empty()) {
+    connect(pause,&QPushButton::clicked,this,[=]{
+        const auto view=received();
+        const auto line=selected(intent(view));
+        if(!line || line->spec.revision==std::numeric_limits<std::uint64_t>::max())return;
+        auto d=line->spec;++d.revision;d.active=!d.active;
+        if(d.active)if(const auto error=transport_line_error(view,d);!error.empty()) {
             status->setText(QString::fromStdString(error));return;
         }
         send(SetTransportLineOrder{d},"Pause / resume transport line");
-    }});
-    connect(remove,&QPushButton::clicked,this,[=]{if(auto l=selected();l && l->spec.revision<std::numeric_limits<std::uint64_t>::max()){auto d=l->spec;++d.revision;send(SetTransportLineOrder{d,true},"Delete transport line and send Stop");}});
-    connect(assign,&QPushButton::clicked,this,[=]{if(const auto l=selected())send(AssignTransportLineOrder{l->spec.id,fleets->currentData().toUInt()},"Assign transport to line");});
-    connect(release,&QPushButton::clicked,this,[=]{if(const auto l=selected())send(AssignTransportLineOrder{l->spec.id,fleets->currentData().toUInt(),true},"Release transport and send Stop");});
+    });
+    connect(remove,&QPushButton::clicked,this,[=]{if(auto l=currentLine();l && l->spec.revision<std::numeric_limits<std::uint64_t>::max()){auto d=l->spec;++d.revision;send(SetTransportLineOrder{d,true},"Delete transport line and send Stop");}});
+    connect(assign,&QPushButton::clicked,this,[=]{if(const auto l=currentLine())send(AssignTransportLineOrder{l->spec.id,fleets->currentData().toUInt()},"Assign transport to line");});
+    connect(release,&QPushButton::clicked,this,[=]{if(const auto l=currentLine())send(AssignTransportLineOrder{l->spec.id,fleets->currentData().toUInt(),true},"Release transport and send Stop");});
     connect(overlay,&QCheckBox::toggled,this,[this](bool on){setProperty("hideTransportLines",!on);rebuildScene(false);});
     connect(this,&MainWindow::routeProgramContextChanged,this,[=](bool resetDrafts){
-        if(resetDrafts)draft->selected.reset();
         // A loaded campaign/PlayerTurn must replace even a hidden dock's draft.
-        if(resetDrafts || dock->isVisible())refresh();
+        if(resetDrafts) {
+            draft->selected.reset();
+            draft->created.reset();
+            name->clear();warp->setValue(5);cargo->setCurrentIndex(0);
+            for(auto* amount:{reserve,minimum,target,extraTarget})amount->setValue(0);
+            for(auto* box:{source,destination,extraDestination,fleets})box->setCurrentIndex(-1);
+            refresh();
+        } else if(dock->isVisible())refreshIfChanged();
     });
-    connect(dock,&QDockWidget::visibilityChanged,this,[=](bool visible){if(visible)refresh();});refresh();
+    connect(dock,&QDockWidget::visibilityChanged,this,[=](bool visible){if(visible)refreshIfChanged();});refresh();
 }
 }

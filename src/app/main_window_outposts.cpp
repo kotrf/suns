@@ -89,7 +89,6 @@ void MainWindow::installOutposts()
         if (!error.empty()) { statusBar()->showMessage(QString::fromStdString(error),5000); return; }
         appendPendingOrder(SetFleetTaskOrder{f->id,FleetTask::DeployOutpost},
             QString("Permanently deploy %1 at %2, %3").arg(QString::fromStdString(f->name)).arg(f->position.x).arg(f->position.y));
-        rebuildScene();
     });
     connect(flyBuild,&QPushButton::clicked,this,[this,x,y] {
         const auto f=selectedFleetPlanningView(); if (!f) return;
@@ -97,7 +96,6 @@ void MainWindow::installOutposts()
         if (!error.empty()) { statusBar()->showMessage(QString::fromStdString(error),5000); return; }
         replacePendingFleetMove(f->id,position,selectedFleetSuggestedWarpForRouteProgram(),{FleetArrivalActionKind::DeployOutpost},
             QString("Fly to %1, %2 and permanently deploy outpost").arg(position.x).arg(position.y));
-        rebuildScene();
     });
     const auto approach=[this,selected,reserve](FleetArrivalActionKind kind) {
         const auto f=selectedFleetPlanningView(); const auto site=selected();
@@ -105,13 +103,19 @@ void MainWindow::installOutposts()
         FleetArrivalAction action{kind}; if (kind==FleetArrivalActionKind::SupplyOutpost) action.reserveFuel=reserve->value();
         replacePendingFleetMove(f->id,site->position,selectedFleetSuggestedWarpForRouteProgram(),action,
             QString("%1 at received outpost #%2").arg(kind==FleetArrivalActionKind::SupplyOutpost?"Deliver fuel":kind==FleetArrivalActionKind::Refuel?"Refuel":"Arrive").arg(site->id));
-        rebuildScene();
     };
     connect(fly,&QPushButton::clicked,this,[approach] { approach(FleetArrivalActionKind::None); });
     connect(refuel,&QPushButton::clicked,this,[approach] { approach(FleetArrivalActionKind::Refuel); });
     connect(supply,&QPushButton::clicked,this,[approach] { approach(FleetArrivalActionKind::SupplyOutpost); });
     connect(locate,&QPushButton::clicked,this,[this,selected] { if (const auto site=selected()) view_->centerOn(site->position.x,site->position.y); });
-    connect(this,&MainWindow::routeProgramContextChanged,this,[this,update] { refreshOutposts(); update(); });
+    // Map selection can change the source fleet, but not the received installations.
+    connect(this,&MainWindow::routeProgramContextChanged,dock,
+        [this,update,revision=planningRevision_,fleet=selection_.fleet](bool reset) mutable {
+            if (reset || revision!=planningRevision_) refreshOutposts();
+            else if (fleet==selection_.fleet) return;
+            revision=planningRevision_; fleet=selection_.fleet;
+            update();
+        });
     refreshOutposts(); update();
 }
 void MainWindow::refreshOutposts()

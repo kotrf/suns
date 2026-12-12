@@ -5,7 +5,9 @@
 #include <QDialog>
 #include <QEvent>
 #include <QEventLoop>
+#include <QPersistentModelIndex>
 #include <QPointer>
+#include <QPushButton>
 #include <QSettings>
 #include <QTableWidget>
 #include <QTemporaryDir>
@@ -52,6 +54,20 @@ struct MainWindowTestAccess {
     static void decision(MainWindow& w, const std::string& reason) { w.state_.players.back().computer.decisions.front().reason = reason; }
     static void renameTarget(MainWindow& w) { w.state_.stars.front().name = "Replacement session target"; }
     static void playerTurn(MainWindow& w) { w.sessionMode_ = SessionMode::PlayerTurn; }
+    static void routeTools(MainWindow& w)
+    {
+        w.state_ = make_demo_game();
+        auto& player = w.state_.players.front();
+        player.wormholeKnowledge.push_back({19, {20, 0}, 1});
+        player.objectKnowledge.push_back({7, {110, 10}, 15, ObjectKnowledgeLevel::Detected, {}, 1, 1});
+        auto site = w.state_.fleets.front();
+        site.id = w.state_.nextFleetId++;
+        site.position = site.telemetry.position = {60, 0};
+        site.outpost = site.telemetry.outpost = OutpostKind::FuelDepot;
+        w.state_.fleets.push_back(site);
+        w.selection_.fleet = 1;
+        w.rebuildScene();
+    }
 };
 } // namespace suns
 
@@ -61,6 +77,33 @@ void settle()
     QEventLoop loop;
     QTimer::singleShot(20, &loop, &QEventLoop::quit);
     loop.exec();
+}
+
+void route_tools_refresh_once_per_command()
+{
+    suns::MainWindow w;
+    suns::MainWindowTestAccess::routeTools(w);
+    w.installOutposts();
+    w.installWormholes();
+    w.installUnknownObjects();
+    auto* sites = w.findChild<QTreeWidget*>("outpostContacts");
+    assert(sites && sites->topLevelItemCount() == 1);
+    sites->setCurrentItem(sites->topLevelItem(0));
+    const QPersistentModelIndex row(sites->currentIndex());
+    suns::MainWindowTestAccess::notify(w);
+    assert(row.isValid());
+
+    int changes = 0;
+    const auto observed = QObject::connect(&w, &suns::MainWindow::routeProgramContextChanged, [&] { ++changes; });
+    assert(w.queueWormholeApproach(19, false));
+    assert(changes == 1);
+    assert(w.queueUnknownObjectApproach(7, false));
+    assert(changes == 2);
+    auto* refuel = w.findChild<QPushButton*>("refuelAtOutpost");
+    assert(refuel && refuel->isEnabled());
+    refuel->click();
+    assert(changes == 3);
+    QObject::disconnect(observed);
 }
 
 void intel_refreshes_from_events_and_on_reopen(suns::MainWindow& w)
@@ -142,4 +185,5 @@ int main(int argc, char** argv)
     suns::MainWindowTestAccess::setup(w);
     intel_refreshes_from_events_and_on_reopen(w);
     computer_refreshes_from_events_and_session_reset(w);
+    route_tools_refresh_once_per_command();
 }
