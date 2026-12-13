@@ -24,7 +24,7 @@ std::vector<Receiver> receivers(const GameState& state,std::uint64_t turn)
         if(const auto* star=find_star(state,p.star)) result.push_back({p.owner,star->position,0,p.id,
             2*planetary_radar_range(p.radar)*(1-sensor_interference(state,p.owner,star->position,turn)),0,classify(p.owner)});
     for(const auto& f:state.fleets) if(fleet_has_scanner(state,f)) result.push_back({f.owner,f.position,f.id,0,
-        2*fleet_sensor_range(state,f)*(1-sensor_interference(state,f.owner,f.position,turn)),fleet_tachyon_fraction(state,f),classify(f.owner)});
+        2*fleet_sensor_range(state,f)*(1-sensor_interference(state, f, turn)),fleet_tachyon_fraction(state,f),classify(f.owner)});
     std::sort(result.begin(),result.end(),[](const auto& a,const auto& b) {
         if(a.player!=b.player) return a.player<b.player;
         if(a.colony!=b.colony) return a.colony>b.colony;

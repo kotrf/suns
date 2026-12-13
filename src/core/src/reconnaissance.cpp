@@ -72,7 +72,7 @@ std::vector<Receiver> receivers(const GameState& s,PlayerId owner,std::uint64_t 
         const bool fastJammed = measureRadio && fast_communication_jammed_at(s, owner, f.position, turn);
         if (!hasScanner && !fastJammed && !previouslyJammed.contains({f.id, 0})) continue;
         const bool passive=!fleet_active_sensors(f,turn);
-        const double jam=sensor_interference(s,owner,f.position,turn);
+        const double jam = sensor_interference(s, f, turn);
         const double nominal = fleet_sensor_range(s, f);
         result.push_back({f.position, f.id, 0, nominal * (1-jam) * (passive ? 1 : medium_active_sensor_factor(s, f.position)),
             fleet_tachyon_fraction(s, f), jam, passive, nominal, fastJammed, f.electronics.wakeOnContactOrCombat});
@@ -251,7 +251,7 @@ void scan_fleet_fittings(GameState& state, const Fleet& observer, std::uint64_t 
         [&](const auto& candidate) { return candidate.id == observer.owner; });
     if (player == state.players.end()) return;
 
-    const auto jam = sensor_interference(state, observer.owner, observer.position, turn);
+    const auto jam = sensor_interference(state, observer, turn);
     const auto local = (1 - jam) * medium_active_sensor_factor(state, observer.position);
     const auto tachyon = fleet_tachyon_fraction(state, observer);
     const auto carrier = held_report_source(state, observer.owner, observer.position, turn, observer.id);

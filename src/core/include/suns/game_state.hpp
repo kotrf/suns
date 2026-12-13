@@ -409,9 +409,10 @@ enum class ShipComponentType {
     AreaJammer,
     DecoyTransmitter,
     ShipFittingScanner,
+    CountermeasureArray,
 };
 
-inline constexpr auto kLastShipComponent = ShipComponentType::ShipFittingScanner;
+inline constexpr auto kLastShipComponent = ShipComponentType::CountermeasureArray;
 
 enum class ShipComponentKind {
     Engine,

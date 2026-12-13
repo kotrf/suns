@@ -83,6 +83,16 @@ An [Area Jammer](strategic-operations.md#area-jammer) adds a 90 ly field with
 measure the radio state even with no detection equipment fitted. A report
 records the receiver and its location at observation.
 
+The ship-mounted **Countermeasure Array** uses an electrical slot and unlocks at
+Electronics 16. It weighs 20 kt and costs 90 resources plus 8/12/26 kt of
+ironium, boranium and germanium. A working array halves interference applied
+to its fleet's survey, fitting, active/passive detection and emission reception,
+including scanner passes in flight. Multiple arrays in a fleet provide the
+same protection as one. A 40% field leaves a protected fleet with a 20% sensor
+penalty. Jamming still blocks fast radio and affects slow delivery under the
+ordinary communications rules. Save v143 and component orders v68/v69 carry
+the array.
+
 Observers report measured nominal/effective active range, passive baseline and
 emission reception range through the same delivery policy. Sensor interference
 and clearance events are transition-based. A remote UI uses received measurements,

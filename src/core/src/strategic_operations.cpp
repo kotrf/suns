@@ -209,6 +209,23 @@ double sensor_interference(const GameState& state,PlayerId owner,Position positi
     return strength;
 }
 
+double fleet_sensor_interference_factor(const GameState& state, const Fleet& fleet)
+{
+    if (fleet.damagePercent >= 100 || (fleet.outpost != OutpostKind::None && !outpost_online(fleet)))
+        return 1.0;
+    const auto mitigation = detail::best_fleet_rating(state, fleet, [](const ShipDesign& design) {
+        return std::find(design.components.begin(), design.components.end(), ShipComponentType::CountermeasureArray)
+            != design.components.end() ? 0.5 : 0.0;
+    });
+    return 1.0 - mitigation;
+}
+
+double sensor_interference(const GameState& state, const Fleet& receiver, std::uint64_t turn)
+{
+    const auto interference = sensor_interference(state, receiver.owner, receiver.position, turn);
+    return interference > 0 ? interference * fleet_sensor_interference_factor(state, receiver) : 0.0;
+}
+
 bool fleet_has_area_jammer(const GameState& state, const Fleet& fleet)
 {
     const auto fitted = [&](ShipDesignId id) {
@@ -364,7 +381,7 @@ double strategic_sensor_range(const GameState& state,const Fleet& detector,std::
 {
     if(!turn) turn=state.turn;
     if(!fleet_active_sensors(detector,turn)) return 0;
-    return fleet_sensor_range(state,detector)*(1-sensor_interference(state,detector.owner,detector.position,turn))
+    return fleet_sensor_range(state,detector)*(1-sensor_interference(state,detector,turn))
         *medium_active_sensor_factor(state,detector.position);
 }
 
@@ -400,7 +417,7 @@ bool detector_detects_fleet(const GameState& state, const Fleet& detector, const
 {
     if(!turn) turn=state.turn;
     const bool passive = !fleet_active_sensors(detector,turn);
-    const double range = passive ? fleet_sensor_range(state, detector)*(1-sensor_interference(state,detector.owner,detector.position,turn)) : strategic_sensor_range(state, detector,turn);
+    const double range = passive ? fleet_sensor_range(state, detector)*(1-sensor_interference(state,detector,turn)) : strategic_sensor_range(state, detector,turn);
     return fleet_has_scanner(state, detector) && distance_between(detector.position, target.position)
         <= fleet_detection_range(state, target, range*(passive?1:medium_active_path_factor(state,detector.position,target.position)),
             fleet_tachyon_fraction(state, detector), passive, turn) + epsilon;

@@ -147,6 +147,8 @@ void MainWindow::installStrategicOperations()
             text += QString("\nArea Jammer %1 at last onboard report. Radius %2 ly. Hostile detection range −%3%.")
                 .arg(fleet_area_jammer_active(state_, known, confirmed_fleet_telemetry(state_, *fleet).observedTurn) ? "active" : "inactive")
                 .arg(kAreaJammerRangeLy).arg(kAreaJammerSensorReduction * 100);
+        if (fleet_sensor_interference_factor(receivedPlayerState(), known) < 1)
+            text += "\nCountermeasure Array halves the fleet's sensor interference.";
         if (known.electronics.resumeTurn) text += QString(" • wake year %1").arg(qulonglong(known.electronics.resumeTurn));
         if(known.electronics.burstInterval) text+=QString(" • window every %1 yr, first %2%3").arg(known.electronics.burstInterval)
             .arg(qulonglong(known.electronics.firstBurstTurn)).arg(known.electronics.activeBurst?" (active scan)":" (comms only)");

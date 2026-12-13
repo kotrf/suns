@@ -15,6 +15,8 @@ inline constexpr double kDecoyPulseStrength = 0.18;
 [[nodiscard]] double fleet_tachyon_fraction(const GameState&, const Fleet&);
 [[nodiscard]] double strategic_sensor_range(const GameState&, const Fleet&, std::uint64_t atTurn = 0);
 [[nodiscard]] double sensor_interference(const GameState&, PlayerId, Position, std::uint64_t atTurn = 0);
+[[nodiscard]] double fleet_sensor_interference_factor(const GameState&, const Fleet&);
+[[nodiscard]] double sensor_interference(const GameState&, const Fleet&, std::uint64_t atTurn = 0);
 [[nodiscard]] bool fleet_has_area_jammer(const GameState&, const Fleet&);
 [[nodiscard]] bool fleet_area_jammer_active(const GameState&, const Fleet&, std::uint64_t turn);
 [[nodiscard]] bool station_area_jammer_active(const OrbitalStation&);

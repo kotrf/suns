@@ -3016,6 +3016,35 @@ void mini_six_evidence_and_fitting_orders_round_trip()
     }
 }
 
+void countermeasure_array_survives_design_and_order_serialization()
+{
+    SaveGameData host;
+    host.campaignId = 301;
+    host.turnToken = 17;
+    host.state = make_demo_game();
+    host.pendingOrders.player = 1;
+    const std::vector components{ShipComponentType::FuelMizer, ShipComponentType::RhinoScanner,
+        ShipComponentType::CountermeasureArray};
+    const auto placements = autoplace_ship_components(ShipHullType::Frigate, components);
+    assert(placements.size() == components.size());
+    host.state.shipDesigns.push_back({100, 1, "Protected survey", ShipHullType::Frigate, components, placements});
+    host.state.nextShipDesignId = 101;
+    QBuffer bytes;
+    QString error;
+    assert(bytes.open(QIODevice::ReadWrite) && write_save_game(bytes, host, error) && bytes.seek(0));
+    SaveGameData loaded;
+    assert(read_save_game(bytes, loaded, error));
+    assert(find_ship_design(loaded.state, 100)->placements == placements);
+    const CreateShipDesignOrder fit{"Protected survey II", ShipHullType::Frigate, components, placements};
+    const TurnOrderFileData draft{host.campaignId, host.state.turn, host.turnToken, {1, {fit}},
+        {"Protected survey II"}, 7};
+    QBuffer orders;
+    assert(orders.open(QIODevice::ReadWrite) && write_turn_orders(orders, draft, error) && orders.seek(0));
+    TurnOrderFileData read;
+    assert(read_turn_orders(orders, read, error) && read.networkOrdersRevision == 7);
+    assert(std::get<CreateShipDesignOrder>(read.orders.orders.front()).placements == placements);
+}
+
 void long_campaign_archive_round_trips_and_failed_replacement_keeps_the_save()
 {
     QTemporaryDir directory;
@@ -3068,6 +3097,7 @@ int main()
 {
     mini_six_evidence_and_fitting_orders_round_trip();
     transient_echo_round_trips_before_and_after_expiry();
+    countermeasure_array_survives_design_and_order_serialization();
     remote_production_warning_state_stays_on_the_host();
     long_campaign_archive_round_trips_and_failed_replacement_keeps_the_save();
     scheduled_gate_routes_round_trip_pending_packets_and_private_evidence();
