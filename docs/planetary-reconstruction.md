@@ -15,10 +15,13 @@ makes no additional change to natural environment, population growth or capacity
 Existing weapon-specific terraforming reversion remains the existing rule.
 
 The normal Production selector offers **Reconstruct factories** and **Reconstruct
-mines** as one-time batches. A factory costs 4 production (new: 6), a mine costs 3
-(new: 5). Each consumes the same minerals as new construction: I/B/G 2/1/2 and
-1/2/1 kt respectively. Surviving foundations explain the production saving; no
-installation or mineral stock is granted by changing ownership or waiting.
+mines** as one-time batches. A factory restoration costs 4 production resources
+and 4 kt of germanium. A mine restoration costs 3 production resources. The
+completed work restores a basic installation.
+
+Construction 10 and a friendly orbital shipyard enable
+[orbital recovery](planetary-contamination.md#orbital-recovery). With that
+support, each restoration uses 2 production resources and its unit minerals.
 
 Each completed unit restores one working installation and clears one ruin. Queue
 priority, partial progress, research allocation, mineral shortages, cancellation
@@ -41,5 +44,5 @@ Save v77 and orders v26 preserve counters, partial/batched repair, received
 messages and history milestones. Older saves start with zero reconstruction
 history; past losses are not invented. The remainder of #106 is still open:
 biosphere damage, special weapons/scorched earth, technology-dependent recovery
-and later balance work. Contamination/cleanup and dated observer estimates are
+beyond orbital shipyards and later balance work. Contamination/cleanup and dated observer estimates are
 covered by the subsequent stage linked above.

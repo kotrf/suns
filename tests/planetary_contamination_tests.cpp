@@ -95,6 +95,92 @@ void forecasts_match_real_cleanup_decay_and_delivered_history()
     const auto aged=TurnProcessor{}.process(recolonized,{});
     assert(aged.planets[1].warDamage.contamination==40);
 }
+void orbital_recovery_requires_an_owned_shipyard_and_construction_technology()
+{
+    for (const auto kind : {K::ReconstructFactory, K::ReconstructMine, K::CleanupContamination}) {
+        auto state = fixture();
+        auto& planet = state.planets.front();
+        auto& construction = state.players.front().technology.levels[std::size_t(ResearchField::Construction)];
+        construction = kOrbitalRecoveryConstructionLevel;
+        const auto production = kind == K::CleanupContamination ? 3U : 2U;
+        planet.population = production * kPopulationPerProductionUnit;
+        planet.warDamage.factoriesDestroyed = 1;
+        planet.warDamage.minesDestroyed = 1;
+        planet.warDamage.contamination = 30;
+        const auto orders = PlayerOrders{1, {QueueProductionBatchOrder{planet.id, kind, 1}}};
+        const auto mineralCost = production_item_mineral_cost(state, {kind, production_cost(kind)});
+        const auto mined = projected_mineral_mining(state, planet);
+
+        const auto assisted = TurnProcessor{}.process_with_events(state, {orders});
+        const auto& repaired = assisted.state.planets.front();
+        assert(repaired.productionQueue.empty());
+        assert(repaired.warDamage.factoriesReconstructed == (kind == K::ReconstructFactory));
+        assert(repaired.warDamage.minesReconstructed == (kind == K::ReconstructMine));
+        assert(repaired.warDamage.contamination == (kind == K::CleanupContamination ? 18 : 28));
+        assert(repaired.minerals.ironium == planet.minerals.ironium + mined.ironium - mineralCost.ironium);
+        assert(repaired.minerals.boranium == planet.minerals.boranium + mined.boranium - mineralCost.boranium);
+        assert(repaired.minerals.germanium == planet.minerals.germanium + mined.germanium - mineralCost.germanium);
+        assert(std::any_of(assisted.events.begin(), assisted.events.end(), [&](const auto& event) {
+            return event.kind == GameEventKind::ProductionCompleted && event.productionKind == kind && event.aftermath;
+        }));
+
+        const auto assertOrdinaryWork = [&] {
+            const auto result = TurnProcessor{}.process(state, {orders});
+            const auto& queue = result.planets.front().productionQueue;
+            assert(queue.size() == 1 && queue.front().remainingCost == production_cost(kind) - production);
+        };
+        --construction;
+        assertOrdinaryWork();
+        ++construction;
+        auto& dock = state.orbitalStations.front();
+        dock.modules = {OrbitalStationModule::RefuelingDepot};
+        assertOrdinaryWork();
+        dock.modules = {OrbitalStationModule::Shipyard};
+        dock.planet = state.planets.back().id;
+        assertOrdinaryWork();
+        dock.planet = planet.id;
+        dock.owner = 2;
+        state.players.push_back({2, "Other empire"});
+        assertOrdinaryWork();
+    }
+}
+void orbital_recovery_keeps_work_through_service_changes_and_mineral_delays()
+{
+    auto state = fixture();
+    auto& planet = state.planets.front();
+    state.players.front().technology.levels[std::size_t(ResearchField::Construction)] = kOrbitalRecoveryConstructionLevel;
+    planet.population = kPopulationPerProductionUnit;
+    planet.warDamage.contamination = 30;
+    planet.minerals = {};
+    assert(apply_production_batch(state, planet, {planet.id, K::CleanupContamination, 1}));
+
+    const auto work = [&](bool shipyard) {
+        return resolve_colony_production(state, planet, shipyard);
+    };
+    assert(work(false).completions.empty() && planet.productionQueue.front().remainingCost == 5);
+    assert(work(true).completions.empty() && planet.productionQueue.front().remainingCost == 3);
+    assert(work(false).completions.empty() && planet.productionQueue.front().remainingCost == 2);
+    assert(work(true).completions.empty() && planet.productionQueue.front().remainingCost == 0);
+    assert(planet.productionWaitingForMinerals && planet.warDamage.contamination == 30);
+    planet.minerals = {0, 1, 1};
+    assert(work(false).completions.size() == 1);
+    assert(planet.productionQueue.empty() && planet.warDamage.contamination == 20);
+    assert(planet.minerals.boranium == 0 && planet.minerals.germanium == 0);
+}
+void a_shipyard_completed_earlier_in_the_queue_assists_recovery()
+{
+    auto state = fixture();
+    auto& planet = state.planets.front();
+    state.players.front().technology.levels[std::size_t(ResearchField::Construction)] = kOrbitalRecoveryConstructionLevel;
+    state.orbitalStations.clear();
+    planet.population = 4 * kPopulationPerProductionUnit;
+    planet.warDamage.contamination = 30;
+    planet.productionQueue = {{K::OrbitalStation, 1}, {K::CleanupContamination, 6}};
+    const auto result = TurnProcessor{}.process(state, {});
+    assert(colony_has_orbital_service(result, planet.id, planet.owner, OrbitalStationModule::Shipyard));
+    assert(result.planets.front().productionQueue.empty());
+    assert(result.planets.front().warDamage.contamination == 18);
+}
 void computer_uses_the_same_paid_orders()
 {
     auto s=fixture(); s.players[0].controller=PlayerController::Computer; s.planets[0].warDamage.contamination=40;
@@ -124,5 +210,8 @@ int main()
     only_explicit_radiological_weapons_create_bounded_scars(); hazard_is_temporary_separate_and_respects_immunity();
     cleanup_spends_production_and_minerals_and_retires_obsolete_work();
     forecasts_match_real_cleanup_decay_and_delivered_history(); computer_uses_the_same_paid_orders();
+    orbital_recovery_requires_an_owned_shipyard_and_construction_technology();
+    orbital_recovery_keeps_work_through_service_changes_and_mineral_delays();
+    a_shipyard_completed_earlier_in_the_queue_assists_recovery();
     capture_and_recolonization_preserve_the_hazard();
 }

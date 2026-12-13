@@ -44,6 +44,20 @@ empires choose the same ordinary paid orders when their queue is empty; they do
 not bypass cost or overwrite existing work. Delivered completion reports add
 receipt-year cleanup milestones to History.
 
+## Orbital recovery
+
+With Construction 10, an owned orbital shipyard helps the colony perform two
+recovery work points per production resource. A new cleanup unit costs
+3 production resources and B/G 1/1 kt. Restoring a ruined factory or mine costs
+2 production resources and the minerals for that installation. The last work
+point of a unit still costs a whole resource.
+
+Queues store remaining work. The shipyard rate applies when the colony spends
+production, so losing or building a shipyard preserves work already paid for.
+A shipyard completed earlier in the queue can help subsequent recovery in
+the same turn. The Production panel shows costs based on received shipyard
+information and uses the current budget for the displayed remaining resources.
+
 ## Observer knowledge
 
 Bombardment reports carry a frozen aftermath snapshot: exact for the owner at
@@ -81,5 +95,4 @@ formats remain readable through their existing migrations.
 ## Remaining #106 scope
 
 Biosphere damage, biological/ecological weapons, explicit scorched-earth choices,
-technology-dependent cleanup/orbital assistance and campaign balance remain later
-stages. This change does not close the umbrella issue.
+specialized recovery fleets and campaign balance remain later stages.

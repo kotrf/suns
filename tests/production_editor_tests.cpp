@@ -5,6 +5,7 @@
 #include <QDialog>
 #include <QTableWidget>
 #include "suns/stations.hpp"
+#include "suns/planetary_recovery.hpp"
 #include "suns/production.hpp"
 #include <QSpinBox>
 #include <QCheckBox>
@@ -151,9 +152,11 @@ struct MainWindowTestAccess {
         w.pendingOrders_={1,{}}; w.pendingDescriptions_.clear();
         w.selection_.star=p.star; w.rebuildScene(); w.refreshProductionQueue();
     }
-    static void contaminationFixture(MainWindow& w)
+    static void contaminationFixture(MainWindow& w, bool orbitalAssistance = false)
     {
         recoveryFixture(w); auto& p=w.state_.planets.front(); p.warDamage.contamination=22;
+        if (orbitalAssistance)
+            w.state_.players.front().technology.levels[std::size_t(ResearchField::Construction)] = kOrbitalRecoveryConstructionLevel;
         w.rebuildScene();
         w.refreshProductionQueue();
     }
@@ -528,4 +531,12 @@ int main(int argc, char** argv)
     assert(suns::MainWindowTestAccess::colony(window).warDamage.contamination==0);
     assert(suns::MainWindowTestAccess::colony(window).productionQueue.empty() && !add->isEnabled());
 
+    suns::MainWindowTestAccess::contaminationFixture(window, true);
+    kind->setCurrentIndex(kind->findData(int(suns::ProductionKind::CleanupContamination)));
+    assert(add->isEnabled() && add->toolTip().contains("3 resources"));
+    quantity->setValue(2);
+    add->click();
+    const auto* assisted = tree->topLevelItem(0);
+    assert(assisted && assisted->text(2) == "6" && assisted->text(3) == QString::fromUtf8("—"));
+    assert(assisted->toolTip(1).contains("orbital shipyard doubles recovery work"));
 }

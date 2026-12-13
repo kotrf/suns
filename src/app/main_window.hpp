@@ -507,6 +507,7 @@ private:
         bool friendlyColony{};
         bool canTerraform{};
         bool canBuildDefenses{};
+        bool orbitalRecovery{};
         std::uint64_t ruinedFactories{};
         std::uint64_t ruinedMines{};
         std::uint32_t cleanupUnits{};

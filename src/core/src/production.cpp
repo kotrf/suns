@@ -418,10 +418,14 @@ ColonyProductionResolution resolve_colony_production(const GameState& state, Pla
             planet.productionWaitingForShipyard = true;
             break;
         }
-        const auto spent = std::min(available, queue[index].remainingCost);
+        const bool orbitalAssistance = recovery_kind(kind)
+            && orbital_recovery_available(state, planet.owner, result.hasShipyard);
+        auto& remainingWork = queue[index].remainingCost;
+        const auto spent = std::min(available, recovery_production_cost(remainingWork, orbitalAssistance));
         available -= spent;
-        queue[index].remainingCost -= spent;
-        if (queue[index].remainingCost != 0) break;
+        remainingWork -= spent;
+        if (orbitalAssistance) remainingWork -= std::min(remainingWork, spent);
+        if (remainingWork != 0) break;
         if (!mineral_cargo_sufficient(planet.minerals, production_item_mineral_cost(state, queue[index]))) {
             planet.productionWaitingForMinerals = true;
             break;

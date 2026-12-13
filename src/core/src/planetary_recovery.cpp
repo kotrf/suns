@@ -9,6 +9,11 @@
 #include <tuple>
 
 namespace suns {
+bool orbital_recovery_available(const GameState& state, PlayerId owner, bool hasShipyard)
+{
+    return hasShipyard && technology_level(state, owner, ResearchField::Construction) >= kOrbitalRecoveryConstructionLevel;
+}
+
 void decay_planet_contamination(Planet& planet)
 {
     auto& level=planet.warDamage.contamination;
