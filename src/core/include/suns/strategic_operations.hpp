@@ -10,6 +10,7 @@ inline constexpr double kDecoyPulseStrength = 0.18;
 
 [[nodiscard]] double minefield_radius(const Minefield&);
 [[nodiscard]] std::uint8_t minefield_safe_warp(std::uint8_t kind);
+[[nodiscard]] double ship_design_cloak_fraction(const ShipDesign&);
 [[nodiscard]] double fleet_cloak_fraction(const GameState&, const Fleet&);
 [[nodiscard]] double fleet_tachyon_fraction(const GameState&, const Fleet&);
 [[nodiscard]] double strategic_sensor_range(const GameState&, const Fleet&, std::uint64_t atTurn = 0);

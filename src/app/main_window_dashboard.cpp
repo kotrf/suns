@@ -296,6 +296,22 @@ QString MainWindow::selectedPlanetPanelSummary() const
     return lines.join("<br>");
 }
 
+const FleetFittingObservation* MainWindow::selectedFleetFitting() const
+{
+    if (!selection_.fleet || selectedFleet()) return nullptr;
+    const auto& received = receivedPlayerState();
+    const auto* player = find_player(received, pendingOrders_.player);
+    if (!player) return nullptr;
+    const auto contact = std::find_if(player->enemyContacts.begin(), player->enemyContacts.end(),
+        [id = *selection_.fleet](const ReconContact& entry) {
+            return entry.fleet == id && !entry.lost && entry.quality != ContactQuality::Probable;
+        });
+    if (contact == player->enemyContacts.end()) return nullptr;
+    const auto fitting = std::find_if(player->fleetFittings.begin(), player->fleetFittings.end(),
+        [&](const auto& entry) { return entry.fleet == contact->fleet && entry.owner == contact->owner; });
+    return fitting == player->fleetFittings.end() ? nullptr : &*fitting;
+}
+
 QString MainWindow::selectedFleetContactSummary() const
 {
     if (!selection_.fleet || selectedFleet()) return {};
