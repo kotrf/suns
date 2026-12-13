@@ -82,6 +82,7 @@ enum class GameEventKind {
     MobileStargateTransitFailed,
     DecoyBroadcastStatus,
     RadioSilenceEnded,
+    FleetFittingScanned,
 };
 
 inline constexpr bool is_visitor_event(GameEventKind kind)
@@ -127,6 +128,7 @@ struct GameEvent {
     std::optional<ObjectObservation> objectObservation;
     std::optional<MediumObservation> mediumObservation;
     VisitorProfile visitorProfile{VisitorProfile::Freight}; // Delivered offer, never a current host lookup.
+    std::optional<std::int32_t> terraformingHabitability;
 };
 
 } // namespace suns

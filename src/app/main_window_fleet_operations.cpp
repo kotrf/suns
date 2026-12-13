@@ -7,12 +7,16 @@
 #include <QDockWidget>
 #include <QFormLayout>
 #include <QGroupBox>
+#include <QHeaderView>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QToolButton>
+#include <QTreeWidget>
+
+#include <algorithm>
 #include <QVBoxLayout>
 
 namespace suns {
@@ -48,6 +52,44 @@ QString battlePlanStatus(const Fleet* received, const SetFleetBattlePlanOrder* p
         .arg(battlePlanSummary(received->battlePlan));
     if (pending) text += QString("\nQueued this year — %1").arg(battlePlanSummary(pending->plan));
     return text;
+}
+
+void viewReceivedFitting(const FleetFittingObservation& fitting, QWidget* parent)
+{
+    QDialog dialog(parent);
+    dialog.setObjectName("receivedFleetFittingDialog");
+    dialog.setWindowTitle(QString("Contact %1 — received fitting").arg(fitting.fleet));
+    dialog.resize(530, 400);
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* date = new QLabel(QString("Observed in year %1 • %2 fitted design(s)")
+        .arg(qulonglong(fitting.observedTurn)).arg(fitting.designs.size()), &dialog);
+    date->setObjectName("receivedFleetFittingDate");
+    layout->addWidget(date);
+    auto* table = new QTreeWidget(&dialog);
+    table->setObjectName("receivedFleetFittingSlots");
+    table->setHeaderLabels({"Hull / slot", "Module"});
+    table->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    table->setAlternatingRowColors(true);
+    int ordinal = 0;
+    for (const auto& design : fitting.designs) {
+        const auto hull = hull_spec(design.hull);
+        auto* heading = new QTreeWidgetItem(table,
+            {QString("%1. %2").arg(++ordinal).arg(QString::fromStdString(hull.name))});
+        for (const auto& slot : hull.fittingSlots) {
+            const auto entry = std::find_if(design.placements.begin(), design.placements.end(),
+                [&](const auto& placement) { return placement.slot == slot.id; });
+            const auto label = slot.bank ? QString("Bank %1 · slot %2").arg(slot.bank).arg(slot.id)
+                : QString("Slot %1").arg(slot.id);
+            new QTreeWidgetItem(heading, {label, entry == design.placements.end() ? QString("Empty")
+                : QString::fromStdString(component_spec(entry->component).name)});
+        }
+    }
+    table->expandAll();
+    layout->addWidget(table);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+    dialog.exec();
 }
 
 } // namespace
@@ -154,6 +196,12 @@ void MainWindow::installFleetOperationsPanel()
     contactSummary->setWordWrap(true);
     contactSummary->setTextInteractionFlags(Qt::TextSelectableByMouse);
     headerLayout->addWidget(contactSummary);
+    auto* fittingButton = new QPushButton("View fitting…", header);
+    fittingButton->setObjectName("viewContactFitting");
+    headerLayout->addWidget(fittingButton, 0, Qt::AlignLeft);
+    connect(fittingButton, &QPushButton::clicked, this, [this] {
+        if (const auto* fitting = selectedFleetFitting()) viewReceivedFitting(*fitting, this);
+    });
     layout->addWidget(header, 0, Qt::AlignTop);
 
     auto* editorScroll = new QScrollArea(root);
@@ -171,11 +219,12 @@ void MainWindow::installFleetOperationsPanel()
     });
     editorScroll->setWidget(routePanel);
     layout->addWidget(editorScroll, 1);
-    const auto refreshContact = [this, contactSummary, ownControls, editorScroll] {
+    const auto refreshContact = [this, contactSummary, fittingButton, ownControls, editorScroll] {
         const auto summary = selectedFleetContactSummary();
         const bool inspectingContact = !summary.isEmpty();
         contactSummary->setText(summary);
         contactSummary->setVisible(inspectingContact);
+        fittingButton->setVisible(inspectingContact && selectedFleetFitting());
         ownControls->setHidden(inspectingContact);
         editorScroll->setHidden(inspectingContact);
     };

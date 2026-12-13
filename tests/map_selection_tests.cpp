@@ -6,6 +6,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
+#include <QDialog>
 #include <QGraphicsScene>
 #include <QGraphicsTextItem>
 #include <QGraphicsView>
@@ -22,6 +23,7 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QTreeWidget>
 
 #include <cassert>
@@ -98,6 +100,14 @@ struct MainWindowTestAccess {
         contact.uncertainty = 0;
         contact.shipCount = 2;
         contact.hulls = {ShipHullType::Frigate};
+        window.rebuildScene();
+    }
+    static void receiveFitting(MainWindow& window)
+    {
+        window.state_.players.front().fleetFittings = {{12, 2, 2, {
+            {ShipHullType::Scout, autoplace_ship_components(ShipHullType::Scout,
+                {ShipComponentType::FuelMizer, ShipComponentType::RhinoScanner})},
+        }}};
         window.rebuildScene();
     }
     static void loseForeignContact(MainWindow& window)
@@ -417,6 +427,27 @@ int main(int argc, char** argv)
     QApplication::processEvents();
     assert(window.session()->selection().fleet == 12);
     assert(contactSummary->text().contains("Ships: 2") && contactSummary->text().contains("Frigate"));
+
+    auto* fitting = window.findChild<QPushButton*>("viewContactFitting");
+    assert(fitting && fitting->isHidden());
+    MainWindowTestAccess::receiveFitting(window);
+    assert(fitting->isVisible());
+    QTimer::singleShot(0, &window, [&] {
+        auto* dialog = window.findChild<QDialog*>("receivedFleetFittingDialog");
+        assert(dialog && dialog->isVisible());
+        const auto* date = dialog->findChild<QLabel*>("receivedFleetFittingDate");
+        const auto* table = dialog->findChild<QTreeWidget*>("receivedFleetFittingSlots");
+        assert(date && date->text().contains("year 2"));
+        assert(table && table->topLevelItemCount() == 1);
+        const auto* design = table->topLevelItem(0);
+        assert(design->text(0).contains("Scout"));
+        bool scanner = false;
+        for (int row = 0; row < design->childCount(); ++row)
+            scanner |= design->child(row)->text(1).contains("Rhino");
+        assert(scanner);
+        dialog->reject();
+    });
+    fitting->click();
 
     auto* fleetSource = window.findChild<QComboBox*>("routeSourceFleetCombo");
     assert(fleetSource && fleetSource->findData(1u) >= 0 && fleetSource->findData(12u) == -1);

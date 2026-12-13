@@ -71,6 +71,7 @@ GameEventKind event_kind(PlayerReportKind kind)
     case PlayerReportKind::FleetScrapStatus: return GameEventKind::FleetScrapStatus;
     case PlayerReportKind::DecoyBroadcastStatus: return GameEventKind::DecoyBroadcastStatus;
     case PlayerReportKind::RadioSilenceEnded: return GameEventKind::RadioSilenceEnded;
+    case PlayerReportKind::FleetFittingScanned: return GameEventKind::FleetFittingScanned;
     case PlayerReportKind::ProductionWaitingForShipyard:
         return GameEventKind::ProductionWaitingForShipyard;
     case PlayerReportKind::PrecursorArtifactsDiscovered:
@@ -1026,6 +1027,16 @@ std::vector<GameEvent> deliver_due_player_reports(GameState& state)
                 if(std::any_of(events.begin(),events.end(),[&](const auto& e){return e.id==id;})
                     || std::any_of(player.history.begin(),player.history.end(),[&](const auto& h){return std::any_of(h.milestones.begin(),h.milestones.end(),[&](const auto& m){return m.eventId==id;});})) continue;
             }
+            if (report.fitting) {
+                const auto& fitting = *report.fitting;
+                const auto old = std::find_if(player.fleetFittings.begin(), player.fleetFittings.end(),
+                    [&](const auto& known) { return known.fleet == fitting.fleet; });
+                if (old == player.fleetFittings.end()) player.fleetFittings.push_back(fitting);
+                else if (fitting.observedTurn > old->observedTurn
+                    || (fitting.observedTurn == old->observedTurn
+                        && fitting.designs.size() > old->designs.size())) *old = fitting;
+                else continue;
+            }
             apply_received_station_battle(player,report);
             if (report.kind == PlayerReportKind::ScientificData) apply_scientific_data(state, player, report, events);
             auto severity = event_severity(report.kind);
@@ -1059,6 +1070,7 @@ std::vector<GameEvent> deliver_due_player_reports(GameState& state)
                 medium ? medium->center : object ? object->position : report.kind == PlayerReportKind::EnemyFleetDetected
                         || report.kind == PlayerReportKind::EnemyFleetLost || report.kind == PlayerReportKind::EnemyFleetReclassified
                         || report.kind == PlayerReportKind::ScientificData || report.kind == PlayerReportKind::EmissionDetected
+                        || report.kind == PlayerReportKind::FleetFittingScanned
                     ? report.contactPosition : report.position,
                 static_cast<std::int32_t>(report.quantity),
                 SurveyLevel::Detected,
@@ -1077,6 +1089,8 @@ std::vector<GameEvent> deliver_due_player_reports(GameState& state)
                 aftermath,
                 object,
                 medium,
+                VisitorProfile::Freight,
+                report.terraformingHabitability,
             });
         }
 

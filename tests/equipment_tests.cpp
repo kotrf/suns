@@ -47,7 +47,7 @@ void catalogue_lookup_and_fleet_counts()
 
 void reference_values_and_legacy()
 {
-    assert(equipment_technologies().size() == 123);
+    assert(equipment_technologies().size() == 124);
     std::set<C> ids;
     for (const auto& equipment : equipment_technologies()) assert(ids.insert(equipment.component).second);
     const auto tank = component_spec(C::StarsFuelTank);

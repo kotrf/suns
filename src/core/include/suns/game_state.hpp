@@ -408,9 +408,10 @@ enum class ShipComponentType {
     ExpeditionStargate,
     AreaJammer,
     DecoyTransmitter,
+    ShipFittingScanner,
 };
 
-inline constexpr auto kLastShipComponent = ShipComponentType::DecoyTransmitter;
+inline constexpr auto kLastShipComponent = ShipComponentType::ShipFittingScanner;
 
 enum class ShipComponentKind {
     Engine,
@@ -975,6 +976,7 @@ enum class PlayerReportKind {
     MobileStargateTransitFailed,
     DecoyBroadcastStatus,
     RadioSilenceEnded,
+    FleetFittingScanned,
 };
 
 // A report is an immutable observation, independent of surviving objects and
@@ -1062,6 +1064,22 @@ struct ReconContact {
     FleetId transmissionFleet{};
 };
 
+struct ObservedShipFitting {
+    ShipHullType hull{ShipHullType::Scout};
+    std::vector<ShipComponentPlacement> placements;
+
+    bool operator==(const ObservedShipFitting&) const = default;
+};
+
+struct FleetFittingObservation {
+    FleetId fleet{};
+    PlayerId owner{};
+    std::uint64_t observedTurn{};
+    std::vector<ObservedShipFitting> designs;
+
+    bool operator==(const FleetFittingObservation&) const = default;
+};
+
 enum class SignalChannel : std::uint8_t { Fast, Slow };
 enum class SignalActivity : std::uint8_t { Unclassified, RadioTraffic, ActiveElectronics, Mixed };
 struct EmissionObservation {
@@ -1103,6 +1121,8 @@ struct PendingPlayerReport {
     std::uint32_t transportLine{}; // TransportLineDelivery only: frozen onboard attribution.
     std::uint64_t transportRevision{};
     FleetId transportDestinationFleet{}; // TransportLineDelivery to a stationary installation.
+    std::optional<std::int32_t> terraformingHabitability;
+    std::optional<FleetFittingObservation> fitting;
 };
 
 struct TechnologyState {
@@ -1494,6 +1514,7 @@ struct Player {
     std::vector<EnemyContact> observedEnemyFleets;
     std::vector<ReconContact> enemyContacts;
     std::vector<ReconContact> pendingEnemyContacts;
+    std::vector<FleetFittingObservation> fleetFittings;
     // Independent hull measurements of owned fleets; never refresh onboard
     // telemetry or imply that the target's radio is accepting commands.
     std::vector<ReconContact> friendlyFleetContacts, pendingFriendlyFleetContacts;
