@@ -130,6 +130,9 @@ presentation; sufficiently strong tachyon receivers reject them. Multiple
 receivers coalesce an area's report onto its earliest delivery. A received
 emission marker lives for one planning year; its dated briefing remains.
 
+From Electronics 12, [direction finding](emission-interception.md#direction-finding)
+can narrow a report using independent receivers.
+
 ## Programmable silence
 
 Standard transmits normally. Passive listens and receives commands without any

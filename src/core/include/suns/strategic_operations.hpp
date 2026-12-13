@@ -46,6 +46,7 @@ void advance_minefields(GameState&);
     std::span<const Minefield> navigationFields = {});
 [[nodiscard]] Position minefield_navigation_endpoint(const GameState&, const Fleet&, Position end);
 void run_strategic_tasks(GameState&, std::uint64_t);
+inline constexpr std::int32_t kLocalizedEmissionRadiusLy = 8;
 [[nodiscard]] bool same_strategic_intel_subject(const StrategicIntel&, const StrategicIntel&);
 [[nodiscard]] const char* signal_activity_name(SignalActivity);
 void deliver_emission_intel(GameState&);

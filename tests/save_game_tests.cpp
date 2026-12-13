@@ -2275,6 +2275,42 @@ void delivered_emission_evidence_survives_an_old_host_save()
     assert(restored.front().emission->activity == SignalActivity::RadioTraffic);
 }
 
+void refined_emission_archive_retains_its_smaller_area()
+{
+    SaveGameData host;
+    host.mode = SessionMode::Host;
+    host.playerTokens = {{1, 85}, {2, 86}};
+    host.campaignId = 84;
+    host.turnToken = 85;
+    host.state = make_demo_game();
+    host.state.turn = 13;
+    host.state.players.push_back({2, "Remote"});
+    host.pendingOrders.player = 1;
+    host.state.emissions = {{.id = 1, .owner = 2, .position = {12, 22}, .emittedTurn = 10,
+        .channel = SignalChannel::Slow, .maximumRange = 600, .activity = SignalActivity::RadioTraffic}};
+    host.state.nextEmissionId = 2;
+    const auto observation = EmissionObservation{10, SignalChannel::Slow, SignalActivity::RadioTraffic};
+    host.strategicMessages = {{.id = 1, .turn = 11, .observedTurn = 11, .recipient = 1,
+        .kind = GameEventKind::EmissionDetected, .position = {10, 30}, .quantity = 15, .emission = observation},
+        {.id = 2, .turn = 12, .observedTurn = 11, .recipient = 1,
+            .kind = GameEventKind::EmissionDetected, .position = {15, 25},
+            .quantity = kLocalizedEmissionRadiusLy, .emission = observation}};
+    QBuffer buffer;
+    QString error;
+    SaveGameData loaded;
+    assert(buffer.open(QIODevice::ReadWrite) && write_save_game(buffer, host, error) && buffer.seek(0));
+    const auto loadedArchive = read_save_game(buffer, loaded, error);
+    if (!loadedArchive) std::cerr << error.toStdString() << '\n';
+    assert(loadedArchive);
+    const auto& archive = loaded.state.players.front().strategicIntel;
+    assert(archive.size() == 1 && archive.front().radius == kLocalizedEmissionRadiusLy);
+    assert(archive.front().position == Position(15, 25) && archive.front().deliveryTurn == 12);
+    assert(loaded.strategicMessages.back().quantity == kLocalizedEmissionRadiusLy);
+    const auto packet = make_player_turn(loaded, 1);
+    assert(packet.state.emissions.empty() && packet.state.players.front().strategicIntel.empty());
+    assert(packet.strategicMessages.size() == 2 && packet.strategicMessages.back().contactOwner == 0);
+}
+
 void decoy_program_and_consumed_probe_round_trip()
 {
     QTemporaryDir dir;
@@ -3118,6 +3154,7 @@ int main()
     emission_pulses_and_dated_reports_round_trip();
     delivered_emission_evidence_survives_an_old_host_save();
     decoy_program_and_consumed_probe_round_trip();
+    refined_emission_archive_retains_its_smaller_area();
     reconnaissance_and_programs_round_trip();
     area_jammer_round_trips_in_host_and_player_turns();
     stargate_orders_round_trip();

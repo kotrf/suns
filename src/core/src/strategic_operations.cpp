@@ -885,17 +885,6 @@ void observe_strategic_objects(GameState& state, std::uint64_t turn, FleetId onl
     }
 }
 
-bool same_strategic_intel_subject(const StrategicIntel& left, const StrategicIntel& right)
-{
-    if (left.type != right.type) return false;
-    if (left.type != StrategicObjectKind::Emission) return left.id == right.id;
-    // Anonymous evidence is matched by received facts. A physical pulse ID
-    // would disclose whether a signal was real or a decoy in a player packet.
-    const auto leftTurn = left.emission ? left.emission->emittedTurn : left.observedTurn;
-    const auto rightTurn = right.emission ? right.emission->emittedTurn : right.observedTurn;
-    return leftTurn == rightTurn && left.kind == right.kind && same_position(left.position, right.position);
-}
-
 void deliver_strategic_intel(GameState& state)
 {
     deliver_emission_intel(state);

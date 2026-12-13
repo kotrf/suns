@@ -602,6 +602,8 @@ QString event_text(const GameState& state, const GameEvent& event)
                 .arg(qulonglong(event.emission->emittedTurn)).arg(qulonglong(event.observedTurn)).arg(qulonglong(event.turn));
             if (event.emission && event.emission->activity != SignalActivity::Unclassified)
                 text += QString("\nObserved pattern — %1.").arg(signal_activity_name(event.emission->activity));
+            if (event.quantity == kLocalizedEmissionRadiusLy)
+                text += QString("\nCombined receiver bearings narrowed the signal area to ±%1 ly.").arg(event.quantity);
             text += "\nThis is an uncertain emission-time signal area. The source, owner and fleet composition are unverified; it may be a decoy. It does not track a departed source or decode its messages. The marker expires after this planning year.";
         }
         else if (event.kind == GameEventKind::MineStrike)

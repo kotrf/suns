@@ -3,8 +3,12 @@
 #include "suns/communications.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <map>
+#include <numbers>
 #include <set>
+#include <tuple>
 
 namespace suns {
 namespace {
@@ -14,17 +18,17 @@ struct Receiver {
     FleetId fleet{};
     PlanetId colony{};
     double range{}, tachyon{};
-    bool canClassify{};
+    std::uint8_t electronics{};
 };
 std::vector<Receiver> receivers(const GameState& state,std::uint64_t turn)
 {
-    const auto classify = [&](PlayerId player) { return technology_level(state, player, ResearchField::Electronics) >= 8; };
+    const auto electronics = [&](PlayerId player) { return technology_level(state, player, ResearchField::Electronics); };
     std::vector<Receiver> result;
     for(const auto& p:state.planets) if(p.owner && total_colony_population(p) && p.radar!=PlanetaryRadarLevel::None)
         if(const auto* star=find_star(state,p.star)) result.push_back({p.owner,star->position,0,p.id,
-            2*planetary_radar_range(p.radar)*(1-sensor_interference(state,p.owner,star->position,turn)),0,classify(p.owner)});
+            2*planetary_radar_range(p.radar)*(1-sensor_interference(state,p.owner,star->position,turn)),0,electronics(p.owner)});
     for(const auto& f:state.fleets) if(fleet_has_scanner(state,f)) result.push_back({f.owner,f.position,f.id,0,
-        2*fleet_sensor_range(state,f)*(1-sensor_interference(state, f, turn)),fleet_tachyon_fraction(state,f),classify(f.owner)});
+        2*fleet_sensor_range(state,f)*(1-sensor_interference(state, f, turn)),fleet_tachyon_fraction(state,f),electronics(f.owner)});
     std::sort(result.begin(),result.end(),[](const auto& a,const auto& b) {
         if(a.player!=b.player) return a.player<b.player;
         if(a.colony!=b.colony) return a.colony>b.colony;
@@ -33,11 +37,31 @@ std::vector<Receiver> receivers(const GameState& state,std::uint64_t turn)
     return result;
 }
 
+constexpr double kEmissionCellLy = 20;
+constexpr std::int32_t kCoarseEmissionRadiusLy = 15;
+constexpr std::uint8_t kDirectionFindingElectronics = 12;
+constexpr double kMinimumReceiverBaselineLy = 20;
+
+Position emission_cell(Position position, double width)
+{
+    return {(std::floor(position.x / width) + 0.5) * width, (std::floor(position.y / width) + 0.5) * width};
+}
+
+bool same_signal_area(Position a, double aRadius, Position b, double bRadius)
+{
+    if (aRadius == kLocalizedEmissionRadiusLy || bRadius == kLocalizedEmissionRadiusLy)
+        return same_position(emission_cell(a, kEmissionCellLy), emission_cell(b, kEmissionCellLy));
+    return same_position(a, b);
+}
+
+double uncertainty(const StrategicIntel& evidence) { return evidence.radius; }
+double uncertainty(const PendingPlayerReport& report) { return report.quantity; }
+
 bool same_emission_report(const PendingPlayerReport& a, const PendingPlayerReport& b)
 {
     return a.kind == PlayerReportKind::EmissionDetected && b.kind == a.kind && a.emission && b.emission
         && a.emission->emittedTurn == b.emission->emittedTurn && a.emission->channel == b.emission->channel
-        && same_position(a.contactPosition, b.contactPosition);
+        && same_signal_area(a.contactPosition, uncertainty(a), b.contactPosition, uncertainty(b));
 }
 
 bool classified(const auto& evidence)
@@ -47,7 +71,8 @@ bool classified(const auto& evidence)
 
 bool dominates(const auto& earlier, const auto& later)
 {
-    return earlier.deliveryTurn <= later.deliveryTurn && classified(earlier) >= classified(later);
+    return earlier.deliveryTurn <= later.deliveryTurn && classified(earlier) >= classified(later)
+        && uncertainty(earlier) <= uncertainty(later);
 }
 
 bool within_pulse_lifetime(const EmissionPulse& pulse, std::uint64_t turn)
@@ -72,7 +97,8 @@ void remember_emission(Player& player, const StrategicIntel& evidence)
         return same_strategic_intel_subject(old, evidence);
     });
     if (known == player.strategicIntel.end()) player.strategicIntel.push_back(evidence);
-    else if (classified(evidence) > classified(*known)) *known = evidence;
+    else if (classified(evidence) > classified(*known)
+        || (classified(evidence) == classified(*known) && evidence.radius < known->radius)) *known = evidence;
 }
 
 template<class Evidence, class SameSubject>
@@ -109,35 +135,131 @@ void discard_redundant_arrivals(std::vector<Evidence>& queue, std::uint64_t turn
         redundant[i] = std::any_of(arrived.begin(), arrived.end(), [&](std::size_t j) {
             const auto& copy = queue[j];
             return j != i && same(copy, item) && dominates(copy, item)
-                && (copy.deliveryTurn < item.deliveryTurn || classified(copy) != classified(item) || j < i);
+                && (copy.deliveryTurn < item.deliveryTurn || classified(copy) != classified(item)
+                    || uncertainty(copy) < uncertainty(item) || j < i);
         });
     }
     std::size_t index{};
     std::erase_if(queue, [&](const auto&) { return redundant[index++]; });
 }
 
-void record(GameState& state, const Receiver& receiver, const EmissionPulse& pulse, Position area,
-    std::uint64_t turn, SignalActivity activity)
+bool previously_delivered(const Player& player, const StrategicIntel& intel, std::uint64_t turn)
 {
-    auto player=std::find_if(state.players.begin(),state.players.end(),[&](const auto& p){return p.id==receiver.player;});
-    if(player==state.players.end()) return;
-    const auto held=held_report_source(state,receiver.player,receiver.position,turn,receiver.fleet);
-    const EmissionObservation observation{pulse.emittedTurn, pulse.channel, activity};
-    StrategicIntel intel{0,StrategicObjectKind::Emission,area,15,0,turn,0,0,
-        std::uint8_t(pulse.channel),held,observation};
-    if (std::any_of(player->strategicIntel.begin(), player->strategicIntel.end(), [&](const auto& known) {
-            return same_strategic_intel_subject(known, intel) && known.deliveryTurn <= turn
-                && classified(known) >= classified(intel);
-        })) return;
-    const auto due = dispatch_report_delivery_turn(state, receiver.player, receiver.position, turn, receiver.fleet);
-    intel.deliveryTurn = due;
-    stage(player->pendingStrategicIntel, intel, same_strategic_intel_subject);
-
-    PendingPlayerReport report; report.kind=PlayerReportKind::EmissionDetected;
-    report.observedTurn=turn; report.deliveryTurn=due; report.transmissionFleet=held;
-    report.position=receiver.position; report.contactPosition=area; report.quantity=15; report.emission=observation;
-    stage(player->pendingPlayerReports, report, same_emission_report);
+    return std::any_of(player.strategicIntel.begin(), player.strategicIntel.end(), [&](const auto& known) {
+        return known.deliveryTurn <= turn && same_strategic_intel_subject(known, intel) && dominates(known, intel);
+    });
 }
+
+void stage_reading(Player& player, StrategicIntel intel, Position receiver)
+{
+    stage(player.pendingStrategicIntel, intel, same_strategic_intel_subject);
+    PendingPlayerReport report;
+    report.kind = PlayerReportKind::EmissionDetected;
+    report.observedTurn = intel.observedTurn;
+    report.deliveryTurn = intel.deliveryTurn;
+    report.transmissionFleet = intel.transmissionFleet;
+    report.position = receiver;
+    report.contactPosition = intel.position;
+    report.quantity = static_cast<std::uint32_t>(intel.radius);
+    report.emission = intel.emission;
+    stage(player.pendingPlayerReports, report, same_emission_report);
+}
+
+std::optional<std::uint64_t> record(GameState& state, const Receiver& receiver, const EmissionPulse& pulse,
+    Position apparentSource, std::uint64_t turn, SignalActivity activity)
+{
+    const auto player = std::find_if(state.players.begin(), state.players.end(), [&](const auto& candidate) {
+        return candidate.id == receiver.player;
+    });
+    if (player == state.players.end()) return std::nullopt;
+    const EmissionObservation observation{pulse.emittedTurn, pulse.channel, activity};
+    StrategicIntel intel{0, StrategicObjectKind::Emission, emission_cell(apparentSource, kEmissionCellLy),
+        kCoarseEmissionRadiusLy, 0, turn, turn, 0, std::uint8_t(pulse.channel), 0, observation};
+    if (previously_delivered(*player, intel, turn)) return std::nullopt;
+    intel.transmissionFleet = held_report_source(state, receiver.player, receiver.position, turn, receiver.fleet);
+    intel.deliveryTurn = dispatch_report_delivery_turn(state, receiver.player, receiver.position, turn, receiver.fleet);
+    stage_reading(*player, intel, receiver.position);
+    if (intel.transmissionFleet) return std::nullopt;
+    return intel.deliveryTurn;
+}
+
+struct Bearing {
+    Position receiver;
+    std::uint64_t deliveryTurn{};
+};
+
+struct BearingReports {
+    static constexpr int sectors = 12;
+
+    explicit BearingReports(Position source) : apparentSource(source) {}
+
+    void add(PlayerId player, Position receiver, std::uint64_t due)
+    {
+        const auto offset = Position{receiver.x - apparentSource.x, receiver.y - apparentSource.y};
+        if (offset.x == 0 && offset.y == 0) return;
+        constexpr double fullCircle = 2 * std::numbers::pi;
+        const auto azimuth = std::atan2(offset.y, offset.x) + std::numbers::pi;
+        const auto sector = std::min(sectors - 1, int(sectors * azimuth / fullCircle));
+        auto& slot = reports[player][sector];
+        // Each sector keeps its fastest report. Ties use the more distant
+        // baseline before coordinates, independently of receiver iteration.
+        const auto rank = [&](const Bearing& bearing) {
+            return std::tuple{bearing.deliveryTurn, -distance_between(apparentSource, bearing.receiver),
+                bearing.receiver.x, bearing.receiver.y};
+        };
+        const Bearing candidate{receiver, due};
+        if (!slot || rank(candidate) < rank(*slot)) slot = candidate;
+    }
+
+    void queueRefinement(GameState& state, const EmissionPulse& pulse, std::uint64_t turn) const
+    {
+        if (reports.empty()) return;
+        const auto separated = [&](Position a, Position b) {
+            if (distance_between(a, b) < kMinimumReceiverBaselineLy) return false;
+            const Position x{a.x - apparentSource.x, a.y - apparentSource.y};
+            const Position y{b.x - apparentSource.x, b.y - apparentSource.y};
+            // Bearings closer than 30 degrees to parallel or anti-parallel
+            // cannot resolve the smaller area.
+            return std::abs(x.x * y.y - x.y * y.x)
+                >= 0.5 * distance_between(a, apparentSource) * distance_between(b, apparentSource);
+        };
+        for (auto& player : state.players) {
+            const auto found = reports.find(player.id);
+            if (found == reports.end()) continue;
+            const auto& candidates = found->second;
+            std::optional<std::uint64_t> due;
+            for (std::size_t i = 0; i < candidates.size(); ++i) {
+                if (!candidates[i]) continue;
+                for (std::size_t j = i + 1; j < candidates.size(); ++j) {
+                    if (!candidates[j] || !separated(candidates[i]->receiver, candidates[j]->receiver)) continue;
+                    const auto year = std::max(candidates[i]->deliveryTurn, candidates[j]->deliveryTurn);
+                    if (!due || year < *due) due = year;
+                }
+            }
+            if (!due) continue;
+
+            // Headquarters can narrow the estimated area after both packets
+            // arrive. There is no additional transmitter or identifying data.
+            const StrategicIntel intel{0, StrategicObjectKind::Emission, emission_cell(apparentSource, kEmissionCellLy / 2),
+                kLocalizedEmissionRadiusLy, 0, turn, *due, 0, std::uint8_t(pulse.channel), 0,
+                EmissionObservation{pulse.emittedTurn, pulse.channel, pulse.activity}};
+            if (!previously_delivered(player, intel, turn)) stage_reading(player, intel, intel.position);
+        }
+    }
+
+    Position apparentSource;
+    std::map<PlayerId, std::array<std::optional<Bearing>, sectors>> reports;
+};
+} // namespace
+
+bool same_strategic_intel_subject(const StrategicIntel& left, const StrategicIntel& right)
+{
+    if (left.type != right.type) return false;
+    if (left.type != StrategicObjectKind::Emission) return left.id == right.id;
+    const auto leftTurn = left.emission ? left.emission->emittedTurn : left.observedTurn;
+    const auto rightTurn = right.emission ? right.emission->emittedTurn : right.observedTurn;
+    return leftTurn == rightTurn && left.kind == right.kind
+        && same_signal_area(left.position, left.radius, right.position, right.radius);
 }
 
 void deliver_emission_intel(GameState& state)
@@ -163,7 +285,7 @@ void discard_redundant_emission_reports(Player& player, std::uint64_t turn)
     discard_redundant_arrivals(player.pendingPlayerReports, turn, same_emission_report);
     std::erase_if(player.pendingPlayerReports, [&](const PendingPlayerReport& report) {
         if (report.kind != PlayerReportKind::EmissionDetected || !report.emission) return false;
-        const StrategicIntel reading{0, StrategicObjectKind::Emission, report.contactPosition, 15, 0, report.observedTurn,
+        const StrategicIntel reading{0, StrategicObjectKind::Emission, report.contactPosition, double(report.quantity), 0, report.observedTurn,
             report.deliveryTurn, 0, std::uint8_t(report.emission->channel), report.transmissionFleet, report.emission};
         return std::any_of(player.strategicIntel.begin(), player.strategicIntel.end(), [&](const auto& known) {
             return known.deliveryTurn < report.deliveryTurn && known.deliveryTurn <= turn
@@ -183,7 +305,9 @@ void restore_emission_intel(GameState& state, std::span<const GameEvent> history
             return p.id == event.recipient;
         });
         if (player == state.players.end()) continue;
-        remember_emission(*player, {0, StrategicObjectKind::Emission, event.position, 15, 0, event.observedTurn,
+        remember_emission(*player, {0, StrategicObjectKind::Emission, event.position,
+            event.quantity == kLocalizedEmissionRadiusLy ? double(kLocalizedEmissionRadiusLy) : double(kCoarseEmissionRadiusLy),
+            0, event.observedTurn,
             event.turn, 0, std::uint8_t(event.emission->channel), 0, event.emission});
     }
 }
@@ -224,13 +348,21 @@ void observe_emission_pulses(GameState& state,std::uint64_t turn)
     for(std::size_t index=0;index<state.emissions.size();++index) {
         const auto pulse=state.emissions[index];
         if(pulse.emittedTurn>turn) continue;
-        const auto age=turn-pulse.emittedTurn;
+        const auto age = turn - pulse.emittedTurn;
+        BearingReports direct(pulse.position);
+        BearingReports decoy({pulse.position.x + 40, pulse.position.y + 20});
+        const auto capture = [&](const Receiver& receiver, SignalActivity activity, BearingReports& destination) {
+            const bool takeBearing = receiver.electronics >= kDirectionFindingElectronics
+                && activity != SignalActivity::Unclassified;
+            const auto due = record(state, receiver, pulse, destination.apparentSource, turn, activity);
+            if (takeBearing && due) destination.add(receiver.player, receiver.position, *due);
+        };
         for(const auto& receiver:sensors) {
             if(receiver.player==pulse.owner || receiver.range<=0) continue;
             const auto distance=distance_between(pulse.position,receiver.position);
             const auto reach = std::min(receiver.range, pulse.maximumRange);
             if(distance>reach+1e-6) continue;
-            const auto activity = receiver.canClassify && distance <= reach * 0.5
+            const auto activity = receiver.electronics >= 8 && distance <= reach * 0.5
                 ? pulse.activity : SignalActivity::Unclassified;
             if(pulse.channel==SignalChannel::Slow) {
                 // A shell, not a permanently filled detection disk. Interception
@@ -243,11 +375,7 @@ void observe_emission_pulses(GameState& state,std::uint64_t turn)
                 return r.player==receiver.player && r.fleet==receiver.fleet && r.colony==receiver.colony;
             })) continue;
             receipts.push_back({receiver.player,receiver.fleet,receiver.colony});
-            if(pulse.deceptionStrength>receiver.tachyon) {
-                const Position ghost{std::floor((pulse.position.x+40)/20)*20+10,
-                    std::floor((pulse.position.y+20)/20)*20+10};
-                record(state,receiver,pulse,ghost,turn,activity);
-            }
+            if (pulse.deceptionStrength > receiver.tachyon) capture(receiver, activity, decoy);
             if (pulse.decoyOnly) continue;
             // A hull sighting can replace an anonymous alert. A classified
             // signal also carries information about the emitter's activity.
@@ -266,9 +394,10 @@ void observe_emission_pulses(GameState& state,std::uint64_t turn)
                     }
                 }
             }
-            if(!hullSeen) record(state,receiver,pulse,{std::floor(pulse.position.x/20)*20+10,
-                std::floor(pulse.position.y/20)*20+10},turn,activity);
+            if (!hullSeen) capture(receiver, activity, direct);
         }
+        direct.queueRefinement(state, pulse, turn);
+        decoy.queueRefinement(state, pulse, turn);
     }
 }
 }
