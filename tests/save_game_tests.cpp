@@ -2906,6 +2906,43 @@ void remote_production_warning_state_stays_on_the_host()
     assert(resumed.state.planets[0].productionWaitingForShipyard);
 }
 
+void transient_echo_round_trips_before_and_after_expiry()
+{
+    SaveGameData input;
+    input.campaignId = 91;
+    input.turnToken = 92;
+    input.pendingOrders.player = 1;
+    input.state = make_demo_game();
+    input.state.turn = 20;
+    const ObjectObservation observation{.id = 7, .position = {350, 100}, .level = ObjectKnowledgeLevel::Classified,
+        .kind = UnknownObjectKind::SubspaceEcho, .observedTurn = 19, .receivedTurn = 20, .expiresTurn = 26};
+    input.state.nextUnknownObjectId = 8;
+    input.state.unknownObjects.push_back({.id = 7, .position = observation.position,
+        .kind = UnknownObjectKind::SubspaceEcho, .expiresTurn = 26});
+    input.state.players.front().objectKnowledge.push_back(observation);
+    input.strategicMessages = {{.id = 1, .turn = 20, .observedTurn = 19, .recipient = 1,
+        .kind = GameEventKind::UnknownObjectObserved, .position = observation.position, .objectObservation = observation}};
+    const auto read = [](const SaveGameData& save) {
+        QBuffer buffer;
+        QString error;
+        SaveGameData loaded;
+        assert(buffer.open(QIODevice::ReadWrite) && write_save_game(buffer, save, error) && buffer.seek(0));
+        assert(read_save_game(buffer, loaded, error));
+        return loaded;
+    };
+    const auto loaded = read(input);
+    assert(loaded.state.unknownObjects.front().expiresTurn == 26);
+    assert(loaded.state.players.front().objectKnowledge.front() == observation);
+    assert(loaded.strategicMessages.front().objectObservation == observation);
+    input.state.turn = 25;
+    advance_unknown_objects(input.state);
+    ++input.state.turn;
+    const auto expired = read(input);
+    assert(expired.state.unknownObjects.empty());
+    assert(expired.state.players.front().objectKnowledge.front() == observation);
+    assert(expired.strategicMessages.front().objectObservation == observation);
+}
+
 void mini_six_evidence_and_fitting_orders_round_trip()
 {
     SaveGameData host;
@@ -3030,6 +3067,7 @@ void long_campaign_archive_round_trips_and_failed_replacement_keeps_the_save()
 int main()
 {
     mini_six_evidence_and_fitting_orders_round_trip();
+    transient_echo_round_trips_before_and_after_expiry();
     remote_production_warning_state_stays_on_the_host();
     long_campaign_archive_round_trips_and_failed_replacement_keeps_the_save();
     scheduled_gate_routes_round_trip_pending_packets_and_private_evidence();

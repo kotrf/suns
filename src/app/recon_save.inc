@@ -90,7 +90,8 @@ void readAftermathObservation(QDataStream& s,PlanetAftermathObservation& x)
 }
 void writeObjectObservation(QDataStream& s,const ObjectObservation& x)
 {
-    if((x.velocity || (x.kind && unknown_object_is_moving(*x.kind))) && !object_observation_valid(x)) {s.setStatus(QDataStream::WriteFailed);return;}
+    if((x.velocity || x.expiresTurn || (x.kind && (unknown_object_is_moving(*x.kind) || unknown_object_is_transient(*x.kind))))
+        && !object_observation_valid(x)) {s.setStatus(QDataStream::WriteFailed);return;}
     s << quint32(x.id); writePosition(s,x.position);
     s << x.uncertainty << quint8(x.level) << quint8(x.kind.has_value());
     if(x.kind) s << quint8(*x.kind);
@@ -98,10 +99,11 @@ void writeObjectObservation(QDataStream& s,const ObjectObservation& x)
     if(x.kind && unknown_object_is_moving(*x.kind)) {
         s << quint8(x.velocity.has_value());if(x.velocity)writePosition(s,*x.velocity);
     }
+    if (x.kind && unknown_object_is_transient(*x.kind)) s << quint64(x.expiresTurn);
 }
 void readObjectObservation(QDataStream& s,ObjectObservation& x)
 {
-    x.kind.reset();x.velocity.reset();
+    x.kind.reset();x.velocity.reset();x.expiresTurn = 0;
     quint8 level{},present{},kind{}; quint64 observed{},received{};
     s >> x.id; readPosition(s,x.position); s >> x.uncertainty >> level >> present;
     if(present>1) { markCorrupt(s); return; }
@@ -113,6 +115,11 @@ void readObjectObservation(QDataStream& s,ObjectObservation& x)
     if(x.kind && unknown_object_is_moving(*x.kind)) {
         quint8 course{};s >> course;if(course>1) {markCorrupt(s);return;}
         if(course) {Position velocity;readPosition(s,velocity);x.velocity=velocity;}
+    }
+    if (x.kind && unknown_object_is_transient(*x.kind)) {
+        quint64 expires{};
+        s >> expires;
+        x.expiresTurn = expires;
     }
     if(!object_observation_valid(x)) markCorrupt(s);
 }

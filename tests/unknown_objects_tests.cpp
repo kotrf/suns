@@ -1,6 +1,7 @@
 #include "suns/unknown_objects.hpp"
 #include "suns/communications.hpp"
 #include "suns/strategic_operations.hpp"
+#include "suns/science_samples.hpp"
 #include "suns/player_knowledge.hpp"
 #include "suns/campaign.hpp"
 #include "suns/computer_player.hpp"
@@ -67,6 +68,51 @@ void vortices_and_comets_have_distinct_observed_effects()
     assert(sensor_interference(player, 1, state.fleets.front().position) == kIonVortexInterference);
     assert(sensor_interference(player, 1, {450, 7}) == 0);
 }
+void transient_echo_has_a_finite_life_and_dated_evidence()
+{
+    auto generated = generate_game(GalaxyConfig{721, 120, 1100, 800, 25});
+    generated.turn = 11 + generated.galaxySeed % 16;
+    auto replay = generated;
+    const auto oldSize = replay.unknownObjects.size();
+    advance_unknown_objects(generated);
+    advance_unknown_objects(replay);
+    assert(generated.unknownObjects.size() == oldSize + 1);
+    const auto echo = generated.unknownObjects.back();
+    assert(echo.kind == UnknownObjectKind::SubspaceEcho && unknown_object_valid(echo));
+    assert(replay.unknownObjects.back().position == echo.position);
+    assert(echo.expiresTurn == generated.turn + 1 + kSubspaceEchoLifetime);
+
+    auto state = fixture();
+    state.unknownObjects = {{7, {411, 7}, UnknownObjectKind::SubspaceEcho, false, {}, 12}};
+    observe_unknown_objects(state, state.turn);
+    const auto& coarse = *state.players.front().pendingPlayerReports.front().objectObservation;
+    assert(!coarse.kind && !coarse.expiresTurn);
+    auto& fleet = state.fleets.front();
+    fleet.position = {410, 7};
+    fleet.task = FleetTask::FieldResearch;
+    research_unknown_objects(state, fleet, 11);
+    const auto& report = state.players.front().pendingPlayerReports.back();
+    assert(report.objectObservation && report.objectObservation->level == ObjectKnowledgeLevel::Studied);
+    assert(report.deliveryTurn > 12 && report.objectObservation->expiresTurn == 12);
+    const auto due = report.deliveryTurn;
+    assert(!known_unknown_object(state, 1, 7));
+    assert(make_player_view(state, 1).state.unknownObjects.empty());
+
+    state.turn = 11;
+    advance_unknown_objects(state);
+    assert(state.unknownObjects.empty());
+    state.turn = due;
+    const auto events = deliver_due_player_reports(state);
+    assert(std::any_of(events.begin(), events.end(), [](const auto& event) {
+        return event.kind == GameEventKind::ScientificData && event.quantity == 48
+            && event.observedTurn == 11 && event.objectObservation->expiresTurn == 12;
+    }));
+    const auto* received = known_unknown_object(state, 1, 7);
+    assert(received && object_observation_expired(*received, due) && !object_observation_has_specimen(*received));
+    assert(!sample_observation_received(state, 1, 7));
+    assert(!fleet_work_order_error(state, fleet, {411, 7}, FleetArrivalActionKind::FieldResearch).empty());
+}
+
 void detection_is_an_uncertain_immutable_delayed_observation()
 {
     auto s=fixture(); observe_unknown_objects(s,10);
@@ -179,6 +225,7 @@ void uncertain_areas_require_appropriate_scanners()
 int main()
 {
     vortices_and_comets_have_distinct_observed_effects();
+    transient_echo_has_a_finite_life_and_dated_evidence();
     uncertain_areas_require_appropriate_scanners();
     computer_expeditions_use_received_positions_and_ordinary_orders();
     generation_is_rare_stable_and_separate_from_player_knowledge(); detection_is_an_uncertain_immutable_delayed_observation();

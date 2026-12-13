@@ -8,6 +8,7 @@ void writeUnknownObjects(QDataStream& stream,const GameState& state)
         if(!unknown_object_valid(x)) {out.setStatus(QDataStream::WriteFailed);return;}
         out << quint32(x.id); writePosition(out,x.position); out << quint8(x.kind);
         if(unknown_object_is_moving(x.kind))writePosition(out,x.velocity);
+        if (unknown_object_is_transient(x.kind)) out << quint64(x.expiresTurn);
     });
     s << quint32(state.players.size());
     for(const auto& p:state.players) {
@@ -32,11 +33,17 @@ void readUnknownObjects(QDataStream& stream,GameState& state)
             quint8 kind{}; in >> x.id; readPosition(in,x.position); in >> kind; x.kind=UnknownObjectKind(kind);
             if(kind>newestUnknownObjectKind()) {markCorrupt(in);return;}
             if(unknown_object_is_moving(x.kind))readPosition(in,x.velocity);
+            if (unknown_object_is_transient(x.kind)) {
+                quint64 expires{};
+                in >> expires;
+                x.expiresTurn = expires;
+            }
             if(!unknown_object_valid(x))markCorrupt(in);
         }) || state.unknownObjects.size()>1000) { markCorrupt(stream); return; }
     for(std::size_t n=0;n<state.unknownObjects.size();++n) {
         const auto& x=state.unknownObjects[n];
-        if(x.id>=state.nextUnknownObjectId || std::any_of(state.unknownObjects.begin(),state.unknownObjects.begin()+n,
+        if(x.id>=state.nextUnknownObjectId || (x.expiresTurn && (x.expiresTurn <= state.turn
+            || x.expiresTurn - state.turn > kSubspaceEchoLifetime)) || std::any_of(state.unknownObjects.begin(),state.unknownObjects.begin()+n,
             [&](const auto& old){return old.id==x.id;})) { markCorrupt(stream); return; }
     }
     if(!readCount(s,count) || count!=state.players.size()) { markCorrupt(stream); return; }
