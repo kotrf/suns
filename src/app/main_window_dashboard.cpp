@@ -1,6 +1,7 @@
 #include "suns/orbital_habitats.hpp"
 #include "main_window.hpp"
 #include "suns/campaign.hpp"
+#include "suns/planetary_recovery.hpp"
 #include "suns/stations.hpp"
 #include "suns/player_knowledge.hpp"
 #include "suns/reconnaissance.hpp"
@@ -31,7 +32,7 @@ QString mineralBill(const MineralCargo& minerals)
         .arg(minerals.germanium, 0, 'f', 0);
 }
 
-QString productionLine(const GameState& state, const Planet& planet)
+QString productionLine(const GameState& state, const Planet& planet, bool hasShipyard)
 {
     if (planet.productionQueue.empty()) return "Idle";
     const auto& item = planet.productionQueue.front();
@@ -80,14 +81,17 @@ QString productionLine(const GameState& state, const Planet& planet)
     }
 
     const auto minerals = production_item_mineral_cost(state, item);
+    const bool orbitalAssistance = recovery_kind(item.kind)
+        && orbital_recovery_available(state, planet.owner, hasShipyard);
+    const auto remaining = recovery_production_cost(item.remainingCost, orbitalAssistance);
     QString text;
-    if (item.remainingCost == 0 && !mineral_cargo_sufficient(planet.minerals, minerals)) {
+    if (remaining == 0 && !mineral_cargo_sufficient(planet.minerals, minerals)) {
         text = QString("%1 — <span style='color:#e4b77d'><b>waiting for minerals</b></span> (%2)")
                    .arg(name, mineralBill(minerals));
     } else {
         text = QString("%1 — %2 production remaining • %3")
                    .arg(name)
-                   .arg(item.remainingCost)
+                   .arg(remaining)
                    .arg(mineralBill(minerals));
     }
     if (planet.productionQueue.size() > 1) {
@@ -243,9 +247,11 @@ QString MainWindow::selectedPlanetPanelSummary() const
         lines << QString("Defenses %1 / %2 • bombardment protection: population %3%, installations %4%")
             .arg(planet->defenses).arg(kMaximumColonyDefenses)
             .arg(colony_defense_coverage(*planet)*100,0,'f',1).arg(colony_defense_coverage(*planet)*50,0,'f',1);
-        if (const auto* station = known_orbital_station(received,pendingOrders_.player,planet->id)) {
+        const auto* station = known_orbital_station(received, pendingOrders_.player, planet->id);
+        const bool hasShipyard = station && orbital_station_has_module(*station, OrbitalStationModule::Shipyard);
+        if (station) {
             QStringList services;
-            if (orbital_station_has_module(*station, OrbitalStationModule::Shipyard)) {
+            if (hasShipyard) {
                 services << "shipyard";
             }
             if (orbital_station_has_module(*station, OrbitalStationModule::RefuelingDepot)) {
@@ -260,7 +266,7 @@ QString MainWindow::selectedPlanetPanelSummary() const
         } else {
             lines << "Orbital station: <span style='color:#e4b77d'><b>none</b></span> • ships cannot be built or refueled";
         }
-        lines << QString("Production: <b>%1</b>").arg(productionLine(received, *planet));
+        lines << QString("Production: <b>%1</b>").arg(productionLine(received, *planet, hasShipyard));
         if (empire && empire->race.primaryTrait == PrimaryRaceTrait::HabitatCivilization) {
             const auto remote = remoteMiningAtPlanet(received, pendingOrders_.player, *planet);
             lines << QString("Remote mining estimate — I %1 / B %2 / G %3 per turn (last reported tasks)")

@@ -4,6 +4,12 @@
 namespace suns {
 inline constexpr unsigned kContaminationDecay = 2;
 inline constexpr unsigned kContaminationCleanup = 10;
+inline constexpr std::uint8_t kOrbitalRecoveryConstructionLevel = 10;
+[[nodiscard]] bool orbital_recovery_available(const GameState&, PlayerId, bool hasShipyard);
+[[nodiscard]] constexpr std::uint32_t recovery_production_cost(std::uint32_t work, bool orbitalAssistance)
+{
+    return orbitalAssistance ? work / 2 + work % 2 : work;
+}
 void decay_planet_contamination(Planet&);
 [[nodiscard]] int contamination_habitability_penalty(const GameState&, PlayerId, const Planet&);
 [[nodiscard]] std::uint32_t cleanup_units_remaining(const Planet&);
