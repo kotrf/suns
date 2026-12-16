@@ -379,8 +379,7 @@ void MainWindow::refreshProductionQueue()
     productionControls_.cleanupUnits = cleanup_units_available(*projectedPlanet);
     const auto* knownStation = known_orbital_station(received, planet->owner, planet->id);
     bool shipyardAvailable = knownStation && orbital_station_has_module(*knownStation, OrbitalStationModule::Shipyard);
-    productionControls_.orbitalRecovery = orbital_recovery_available(forecastState, projectedPlanet->owner, shipyardAvailable);
-    refreshProductionControls();
+    const bool orbitalRecoveryNow = orbital_recovery_available(forecastState, projectedPlanet->owner, shipyardAvailable);
     auto availableMinerals = projectedPlanet->minerals;
     std::optional<NativeOrbitalSupportQuote> nativeSupport;
     if (native_orbital_race(forecastState, projectedPlanet->owner)) {
@@ -433,17 +432,17 @@ void MainWindow::refreshProductionQueue()
         productionQueueSummary_->setText(productionQueueSummary_->text()
             + QString("<br>War ruins: %1 factories / %2 mines. Reconstruct a factory for %3 resources or a mine for %4, plus unit minerals.")
                 .arg(qulonglong(ruinedFactories)).arg(qulonglong(ruinedMines))
-                .arg(recovery_production_cost(production_cost(ProductionKind::ReconstructFactory), productionControls_.orbitalRecovery))
-                .arg(recovery_production_cost(production_cost(ProductionKind::ReconstructMine), productionControls_.orbitalRecovery)));
+                .arg(recovery_production_cost(production_cost(ProductionKind::ReconstructFactory), orbitalRecoveryNow))
+                .arg(recovery_production_cost(production_cost(ProductionKind::ReconstructMine), orbitalRecoveryNow)));
     if(planet->warDamage.contamination || planet->warDamage.lastCleanupTurn)
         productionQueueSummary_->setText(productionQueueSummary_->text()
             + QString("<br>Contamination: %1/100. Hab penalty: %2 points. Natural decay: 2/year (%3 years to clear without new attacks).<br>Remove up to 10 points for %4 resources and B/G 1/1 kt per cleanup unit.")
                 .arg(planet->warDamage.contamination).arg(contamination_habitability_penalty(received,pendingOrders_.player,*planet))
                 .arg((planet->warDamage.contamination+1)/2)
-                .arg(recovery_production_cost(production_cost(ProductionKind::CleanupContamination), productionControls_.orbitalRecovery)));
+                .arg(recovery_production_cost(production_cost(ProductionKind::CleanupContamination), orbitalRecoveryNow)));
     if (ruinedFactories || ruinedMines || planet->warDamage.contamination)
         productionQueueSummary_->setText(productionQueueSummary_->text()
-            + (productionControls_.orbitalRecovery ? QString("<br>Orbital recovery active. Each resource completes two work points.")
+            + (orbitalRecoveryNow ? QString("<br>Orbital recovery active. Each resource completes two work points.")
                 : QString("<br>Construction %1 and a friendly orbital shipyard enable orbital recovery.")
                     .arg(kOrbitalRecoveryConstructionLevel)));
     const auto fullSummary = productionQueueSummary_->text();
@@ -532,6 +531,8 @@ void MainWindow::refreshProductionQueue()
         if (item.kind == ProductionKind::OrbitalStation && estimates[index].completionTurn)
             shipyardAvailable = !item.station || item.station->loadout.shipyard;
     }
+    productionControls_.orbitalRecovery = orbital_recovery_available(forecastState, projectedPlanet->owner, shipyardAvailable);
+    refreshProductionControls();
 
     if (!queue.empty()) {
         const auto selectedRow = previousPlanet == planet->id
