@@ -3,10 +3,8 @@
 #include "suns/communications.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <map>
-#include <numbers>
 #include <set>
 #include <tuple>
 
@@ -165,7 +163,15 @@ void stage_reading(Player& player, StrategicIntel intel, Position receiver)
     stage(player.pendingPlayerReports, report, same_emission_report);
 }
 
-std::optional<std::uint64_t> record(GameState& state, const Receiver& receiver, const EmissionPulse& pulse,
+struct Bearing {
+    Position receiver;
+    Position direction;
+    std::uint64_t deliveryTurn{};
+    FleetId fleet{};
+    bool needsDispatch{};
+};
+
+std::optional<Bearing> record(GameState& state, const Receiver& receiver, const EmissionPulse& pulse,
     Position apparentSource, std::uint64_t turn, SignalActivity activity)
 {
     const auto player = std::find_if(state.players.begin(), state.players.end(), [&](const auto& candidate) {
@@ -175,80 +181,70 @@ std::optional<std::uint64_t> record(GameState& state, const Receiver& receiver, 
     const EmissionObservation observation{pulse.emittedTurn, pulse.channel, activity};
     StrategicIntel intel{0, StrategicObjectKind::Emission, emission_cell(apparentSource, kEmissionCellLy),
         kCoarseEmissionRadiusLy, 0, turn, turn, 0, std::uint8_t(pulse.channel), 0, observation};
-    if (previously_delivered(*player, intel, turn)) return std::nullopt;
-    intel.transmissionFleet = held_report_source(state, receiver.player, receiver.position, turn, receiver.fleet);
-    intel.deliveryTurn = dispatch_report_delivery_turn(state, receiver.player, receiver.position, turn, receiver.fleet);
-    stage_reading(*player, intel, receiver.position);
-    if (intel.transmissionFleet) return std::nullopt;
-    return intel.deliveryTurn;
+    const Position offset{receiver.position.x - apparentSource.x, receiver.position.y - apparentSource.y};
+    const bool takeBearing = receiver.electronics >= kDirectionFindingElectronics
+        && activity != SignalActivity::Unclassified && (offset.x != 0 || offset.y != 0);
+    const bool duplicate = previously_delivered(*player, intel, turn);
+    if (duplicate) {
+        if (!takeBearing) return std::nullopt;
+        intel.deliveryTurn = fleet_report_delivery_turn(state, receiver.player, receiver.position, turn, receiver.fleet);
+    } else {
+        intel.transmissionFleet = held_report_source(state, receiver.player, receiver.position, turn, receiver.fleet);
+        intel.deliveryTurn = dispatch_report_delivery_turn(state, receiver.player, receiver.position, turn, receiver.fleet);
+        stage_reading(*player, intel, receiver.position);
+    }
+    if (!takeBearing || intel.deliveryTurn == kAwaitingTransmission) return std::nullopt;
+
+    const auto length = std::hypot(offset.x, offset.y);
+    return Bearing{receiver.position, {offset.x / length, offset.y / length},
+        intel.deliveryTurn, receiver.fleet, duplicate};
 }
 
-struct Bearing {
-    Position receiver;
-    std::uint64_t deliveryTurn{};
-};
-
 struct BearingReports {
-    static constexpr int sectors = 12;
-
     explicit BearingReports(Position source) : apparentSource(source) {}
 
-    void add(PlayerId player, Position receiver, std::uint64_t due)
-    {
-        const auto offset = Position{receiver.x - apparentSource.x, receiver.y - apparentSource.y};
-        if (offset.x == 0 && offset.y == 0) return;
-        constexpr double fullCircle = 2 * std::numbers::pi;
-        const auto azimuth = std::atan2(offset.y, offset.x) + std::numbers::pi;
-        const auto sector = std::min(sectors - 1, int(sectors * azimuth / fullCircle));
-        auto& slot = reports[player][sector];
-        // Each sector keeps its fastest report. Ties use the more distant
-        // baseline before coordinates, independently of receiver iteration.
-        const auto rank = [&](const Bearing& bearing) {
-            return std::tuple{bearing.deliveryTurn, -distance_between(apparentSource, bearing.receiver),
-                bearing.receiver.x, bearing.receiver.y};
-        };
-        const Bearing candidate{receiver, due};
-        if (!slot || rank(candidate) < rank(*slot)) slot = candidate;
-    }
-
-    void queueRefinement(GameState& state, const EmissionPulse& pulse, std::uint64_t turn) const
+    void queueRefinement(GameState& state, const EmissionPulse& pulse, std::uint64_t turn)
     {
         if (reports.empty()) return;
-        const auto separated = [&](Position a, Position b) {
-            if (distance_between(a, b) < kMinimumReceiverBaselineLy) return false;
-            const Position x{a.x - apparentSource.x, a.y - apparentSource.y};
-            const Position y{b.x - apparentSource.x, b.y - apparentSource.y};
-            // Bearings closer than 30 degrees to parallel or anti-parallel
-            // cannot resolve the smaller area.
-            return std::abs(x.x * y.y - x.y * y.x)
-                >= 0.5 * distance_between(a, apparentSource) * distance_between(b, apparentSource);
-        };
         for (auto& player : state.players) {
             const auto found = reports.find(player.id);
-            if (found == reports.end()) continue;
-            const auto& candidates = found->second;
-            std::optional<std::uint64_t> due;
-            for (std::size_t i = 0; i < candidates.size(); ++i) {
-                if (!candidates[i]) continue;
-                for (std::size_t j = i + 1; j < candidates.size(); ++j) {
-                    if (!candidates[j] || !separated(candidates[i]->receiver, candidates[j]->receiver)) continue;
-                    const auto year = std::max(candidates[i]->deliveryTurn, candidates[j]->deliveryTurn);
-                    if (!due || year < *due) due = year;
-                }
-            }
-            if (!due) continue;
+            if (found == reports.end() || found->second.size() < 2) continue;
+            auto& candidates = found->second;
+            const auto rank = [](const Bearing& bearing) {
+                return std::tuple{bearing.deliveryTurn, bearing.receiver.x, bearing.receiver.y, bearing.needsDispatch};
+            };
+            std::sort(candidates.begin(), candidates.end(),
+                [&](const auto& a, const auto& b) { return rank(a) < rank(b); });
+            candidates.erase(std::unique(candidates.begin(), candidates.end(), [](const auto& a, const auto& b) {
+                return a.receiver == b.receiver && a.deliveryTurn == b.deliveryTurn;
+            }), candidates.end());
 
-            // Headquarters can narrow the estimated area after both packets
-            // arrive. There is no additional transmitter or identifying data.
-            const StrategicIntel intel{0, StrategicObjectKind::Emission, emission_cell(apparentSource, kEmissionCellLy / 2),
-                kLocalizedEmissionRadiusLy, 0, turn, *due, 0, std::uint8_t(pulse.channel), 0,
-                EmissionObservation{pulse.emittedTurn, pulse.channel, pulse.activity}};
-            if (!previously_delivered(player, intel, turn)) stage_reading(player, intel, intel.position);
+            for (auto later = candidates.begin(); later != candidates.end(); ++later) {
+                const auto earlier = std::find_if(candidates.begin(), later, [&](const auto& candidate) {
+                    const auto cross = candidate.direction.x * later->direction.y
+                        - candidate.direction.y * later->direction.x;
+                    return std::abs(cross) >= 0.5 && distance_between(candidate.receiver, later->receiver)
+                        >= kMinimumReceiverBaselineLy;
+                });
+                if (earlier == later) continue;
+                // The first usable pair in delivery order gives the earliest refinement.
+                const StrategicIntel intel{0, StrategicObjectKind::Emission, emission_cell(apparentSource, kEmissionCellLy / 2),
+                    kLocalizedEmissionRadiusLy, 0, turn, later->deliveryTurn, 0, std::uint8_t(pulse.channel), 0,
+                    EmissionObservation{pulse.emittedTurn, pulse.channel, pulse.activity}};
+                if (!previously_delivered(player, intel, turn)) {
+                    // Send the new bearing data if the coarse report was already delivered.
+                    for (const auto bearing : {earlier, later})
+                        if (bearing->needsDispatch)
+                            record_report_transmission(state, player.id, bearing->receiver, turn, bearing->fleet);
+                    stage_reading(player, intel, intel.position);
+                }
+                break;
+            }
         }
     }
 
     Position apparentSource;
-    std::map<PlayerId, std::array<std::optional<Bearing>, sectors>> reports;
+    std::map<PlayerId, std::vector<Bearing>> reports;
 };
 } // namespace
 
@@ -352,10 +348,8 @@ void observe_emission_pulses(GameState& state,std::uint64_t turn)
         BearingReports direct(pulse.position);
         BearingReports decoy({pulse.position.x + 40, pulse.position.y + 20});
         const auto capture = [&](const Receiver& receiver, SignalActivity activity, BearingReports& destination) {
-            const bool takeBearing = receiver.electronics >= kDirectionFindingElectronics
-                && activity != SignalActivity::Unclassified;
-            const auto due = record(state, receiver, pulse, destination.apparentSource, turn, activity);
-            if (takeBearing && due) destination.add(receiver.player, receiver.position, *due);
+            if (const auto bearing = record(state, receiver, pulse, destination.apparentSource, turn, activity))
+                destination.reports[receiver.player].push_back(*bearing);
         };
         for(const auto& receiver:sensors) {
             if(receiver.player==pulse.owner || receiver.range<=0) continue;
