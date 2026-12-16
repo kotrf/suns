@@ -321,8 +321,190 @@ void late_interception_uses_received_evidence_after_the_marker_expires()
     }
 }
 
+GameState direction_finding_fixture(SignalChannel channel, bool decoy = false)
+{
+    auto state = fixture();
+    state.players.front().technology.levels[std::size_t(ResearchField::Electronics)] = 12;
+    state.planets.front().radar = PlanetaryRadarLevel::None;
+    state.fleets.front().position = {522, 31};
+    state.fleets.back().position = {612, 31};
+    auto second = state.fleets.front();
+    second.id = state.nextFleetId++;
+    second.position = {612, 121};
+    state.fleets.push_back(second);
+    state.emissions.push_back({.id = state.nextEmissionId++, .owner = 2, .position = {612, 31},
+        .emittedTurn = state.turn, .channel = channel, .maximumRange = 650,
+        .deceptionStrength = decoy ? kDecoyPulseStrength : 0, .fleet = 2,
+        .decoyOnly = decoy, .activity = SignalActivity::RadioTraffic});
+    return state;
+}
+
+void independent_bearings_wait_for_both_reports()
+{
+    for (const auto channel : {SignalChannel::Fast, SignalChannel::Slow}) {
+        auto state = direction_finding_fixture(channel);
+        const auto emitted = state.turn;
+        const auto observed = emitted + (channel == SignalChannel::Slow);
+        const auto first = fleet_report_delivery_turn(state, 1, state.fleets.front().position, observed, 1);
+        const auto second = fleet_report_delivery_turn(state, 1, state.fleets.back().position, observed, 3);
+        assert(first < second);
+        if (channel == SignalChannel::Slow) {
+            observe_emission_pulses(state, emitted);
+            assert(state.players.front().pendingStrategicIntel.empty());
+        }
+        state.fleets[1].position = {900, 100};
+        observe_emission_pulses(state, observed);
+        const auto& pending = state.players.front().pendingStrategicIntel;
+        assert(pending.size() == 2);
+        const auto fine = std::find_if(pending.begin(), pending.end(), [](const auto& reading) {
+            return reading.radius == kLocalizedEmissionRadiusLy;
+        });
+        assert(fine != pending.end() && fine->deliveryTurn == second);
+
+        state.turn = first;
+        deliver_strategic_intel(state);
+        auto events = deliver_due_player_reports(state);
+        assert(events.size() == 1 && events.front().quantity == 15);
+        assert(events.front().position == Position(610, 30));
+        assert(make_player_view(state, 1).state.players.front().strategicIntel.front().radius == 15);
+        const auto emitters = state.emissions.size();
+        state.turn = second;
+        deliver_strategic_intel(state);
+        events = deliver_due_player_reports(state);
+        const auto received = make_player_view(state, 1).state;
+        assert(events.size() == 1 && events.front().quantity == kLocalizedEmissionRadiusLy);
+        const auto& report = events.front();
+        assert(report.position == Position(615, 35) && report.position != state.fleets[1].position);
+        assert(!report.fleet && !report.contactOwner && !report.contact && report.turn == second);
+        assert(report.emission->channel == channel && report.emission->emittedTurn == emitted);
+        assert(received.players.front().strategicIntel.size() == 1);
+        assert(received.players.front().strategicIntel.front().radius == kLocalizedEmissionRadiusLy);
+        assert(received.emissions.empty() && state.emissions.size() == emitters);
+    }
+}
+
+void same_epoch_bearings_respect_geometry_silence_and_decoys()
+{
+    const auto hasFine = [](const GameState& state) {
+        const auto& packets = state.players.front().pendingStrategicIntel;
+        return std::any_of(packets.begin(), packets.end(), [](const auto& packet) {
+            return packet.radius == kLocalizedEmissionRadiusLy;
+        });
+    };
+    auto coLocated = direction_finding_fixture(SignalChannel::Fast);
+    coLocated.fleets.back().position = coLocated.fleets.front().position;
+    observe_emission_pulses(coLocated, coLocated.turn);
+    assert(!hasFine(coLocated));
+
+    auto aligned = direction_finding_fixture(SignalChannel::Fast);
+    aligned.fleets.back().position = {700, 31};
+    observe_emission_pulses(aligned, aligned.turn);
+    assert(!hasFine(aligned));
+
+    auto silent = direction_finding_fixture(SignalChannel::Fast);
+    silent.fleets.back().electronics.mode = EmissionMode::Passive;
+    observe_emission_pulses(silent, silent.turn);
+    assert(!hasFine(silent));
+    const auto& reports = silent.players.front().pendingStrategicIntel;
+    assert(std::any_of(reports.begin(), reports.end(), [](const auto& report) {
+        return report.deliveryTurn == kAwaitingTransmission;
+    }));
+
+    auto early = direction_finding_fixture(SignalChannel::Fast);
+    early.players.front().technology.levels[std::size_t(ResearchField::Electronics)] = 11;
+    observe_emission_pulses(early, early.turn);
+    assert(!hasFine(early));
+
+    auto falseSignal = direction_finding_fixture(SignalChannel::Fast, true);
+    observe_emission_pulses(falseSignal, falseSignal.turn);
+    assert(hasFine(falseSignal));
+    const auto& packets = falseSignal.players.front().pendingStrategicIntel;
+    for (const auto& reading : packets) {
+        assert(!reading.id && !reading.owner);
+        assert(distance_between(reading.position, {652, 51}) <= reading.radius);
+        assert(distance_between(reading.position, {612, 31}) > reading.radius);
+    }
+
+    auto sameDue = direction_finding_fixture(SignalChannel::Fast);
+    sameDue.stars.front().position = {590, 45};
+    observe_emission_pulses(sameDue, sameDue.turn);
+    assert(hasFine(sameDue));
+    ++sameDue.turn;
+    deliver_strategic_intel(sameDue);
+    auto delivered = deliver_due_player_reports(sameDue);
+    std::erase_if(delivered, [](const auto& event) { return event.recipient != 1; });
+    assert(delivered.size() == 1 && delivered.front().quantity == kLocalizedEmissionRadiusLy);
+}
+
+void an_extra_receiver_preserves_a_valid_pair()
+{
+    auto state = direction_finding_fixture(SignalChannel::Fast);
+    state.fleets.front().position = {672, 36};
+    state.fleets.back().position = {653, 80};
+    state.fleets[1].position = {900, 100};
+    for (const bool extraReceiver : {false, true}) {
+        auto observed = state;
+        if (extraReceiver) {
+            auto extra = observed.fleets.front();
+            extra.id = observed.nextFleetId++;
+            extra.position = {685, 62};
+            observed.fleets.push_back(extra);
+        }
+        observe_emission_pulses(observed, observed.turn);
+        const auto& readings = observed.players.front().pendingStrategicIntel;
+        assert(readings.size() == 1 && readings.front().radius == kLocalizedEmissionRadiusLy);
+        assert(readings.front().deliveryTurn == 15);
+    }
+}
+
+void later_bearings_refine_a_delivered_coarse_reading()
+{
+    for (const bool secondTransmits : {false, true}) {
+        auto state = direction_finding_fixture(SignalChannel::Slow);
+        state.stars.front().position = {672, 31};
+        state.planets.front().radar = PlanetaryRadarLevel::Full;
+        state.shipDesigns.front().components.back() = C::PeerlessScanner;
+        state.fleets.front().position = {810, 31};
+        state.fleets.back().position = {612, 230};
+        state.fleets.erase(state.fleets.begin() + 1);
+        if (!secondTransmits) state.fleets.back().electronics.mode = EmissionMode::Passive;
+        const auto reportsOfOriginal = [&] {
+            deliver_strategic_intel(state);
+            auto reports = deliver_due_player_reports(state);
+            std::erase_if(reports, [](const auto& report) {
+                return report.recipient != 1 || !report.emission
+                    || report.emission->emittedTurn != 10 || report.emission->channel != SignalChannel::Slow;
+            });
+            return reports;
+        };
+
+        state.turn = 11;
+        observe_emission_pulses(state, state.turn);
+        const auto early = reportsOfOriginal();
+        assert(early.size() == 1 && early.front().quantity == 15);
+
+        state.turn = 12;
+        observe_emission_pulses(state, state.turn);
+        const auto later = reportsOfOriginal();
+        const auto sentReadings = std::count_if(state.emissions.begin(), state.emissions.end(), [](const auto& pulse) {
+            return pulse.owner == 1 && pulse.emittedTurn == 12;
+        });
+        if (secondTransmits) {
+            assert(later.size() == 1 && later.front().quantity == kLocalizedEmissionRadiusLy);
+            assert(later.front().observedTurn == 12 && later.front().turn == 12);
+            assert(sentReadings == 2);
+        } else {
+            assert(later.empty() && sentReadings == 0);
+        }
+    }
+}
+
 int main()
 {
+    independent_bearings_wait_for_both_reports();
+    same_epoch_bearings_respect_geometry_silence_and_decoys();
+    an_extra_receiver_preserves_a_valid_pair();
+    later_bearings_refine_a_delivered_coarse_reading();
     two_physical_delays_and_immutable_source(); passive_reception_waits_for_real_dispatch();
     colony_forwards_silent_fleet_without_relocating_emission(); actual_fast_transmission_and_command_source();
     expendable_probe_broadcasts_at_the_final_waypoint();

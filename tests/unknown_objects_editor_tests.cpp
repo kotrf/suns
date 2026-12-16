@@ -17,6 +17,15 @@ struct MainWindowTestAccess {
         if(received) w.state_.players[0].objectKnowledge={{7,{110,10},15,ObjectKnowledgeLevel::Detected,{},1,1}};
         w.selection_.fleet=1; w.rebuildScene();
     }
+    static void echo(MainWindow& w, bool expired)
+    {
+        setup(w, false);
+        w.state_.turn = expired ? 10 : 7;
+        w.state_.unknownObjects.clear();
+        w.state_.players.front().objectKnowledge = {{.id = 7, .position = {40, 0}, .level = ObjectKnowledgeLevel::Classified,
+            .kind = UnknownObjectKind::SubspaceEcho, .observedTurn = 6, .receivedTurn = 7, .expiresTurn = 10}};
+        w.rebuildScene();
+    }
     static const MoveFleetOrder& move(const MainWindow& w) { return std::get<MoveFleetOrder>(w.pendingOrders_.orders[0]); }
     static void weakScanner(MainWindow& w) { w.state_.shipDesigns[0].components.back()=ShipComponentType::BatScanner; w.rebuildScene(); }
     static void classify(MainWindow& w,ObjectKnowledgeLevel level) {
@@ -128,4 +137,14 @@ int main(int argc,char** argv)
     suns::MainWindowTestAccess::removeRecoveryScanner(window);
     assert(!window.setSelectedFleetRouteProgramLegWarp(0,6));
     assert(suns::MainWindowTestAccess::move(window).warp==5);
+    suns::MainWindowTestAccess::echo(window, false);
+    tree->setCurrentItem(tree->topLevelItem(0));
+    assert(tree->topLevelItem(0)->toolTip(0).contains("Dissipates in year 10"));
+    assert(fly->isEnabled() && study->isEnabled() && !recover->isEnabled());
+    suns::MainWindowTestAccess::echo(window, true);
+    tree->setCurrentItem(tree->topLevelItem(0));
+    assert(tree->topLevelItem(0)->text(1) == "Dissipated");
+    assert(!fly->isEnabled() && !study->isEnabled() && !recover->isEnabled());
+    assert(!window.queueUnknownObjectApproach(7, false));
+    for (const auto* item : window.routeProgramScene()->items()) assert(item->data(1).toInt() != 6);
 }

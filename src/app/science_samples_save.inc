@@ -3,7 +3,10 @@ constexpr quint32 kScienceSamplesMagic = 0x53414d50u; // SAMP
 void writeSampleList(QDataStream& stream, const std::vector<ScienceSample>& samples)
 {
     stream << quint32(samples.size());
-    for (const auto& s : samples) stream << quint32(s.source) << quint8(s.kind) << quint8(s.retained);
+    for (const auto& sample : samples) {
+        if (unknown_object_is_transient(sample.kind)) { stream.setStatus(QDataStream::WriteFailed); return; }
+        stream << quint32(sample.source) << quint8(sample.kind) << quint8(sample.retained);
+    }
 }
 void readSampleList(QDataStream& stream, std::vector<ScienceSample>& samples, bool fleet)
 {
@@ -11,7 +14,7 @@ void readSampleList(QDataStream& stream, std::vector<ScienceSample>& samples, bo
     if (!readCount(stream, count) || count > kMaximumScienceSamples) { markCorrupt(stream); return; }
     for (quint32 i = 0; i < count; ++i) {
         quint32 source{}; quint8 kind{}, retained{}; stream >> source >> kind >> retained;
-        if (!source || source > 0x7fffffffU || kind > newestUnknownObjectKind()
+        if (!source || source > 0x7fffffffU || kind > newestUnknownObjectKind() || unknown_object_is_transient(UnknownObjectKind(kind))
             || retained > 1 || (fleet && retained) || std::any_of(samples.begin(), samples.end(),
                 [&](const auto& s) { return s.source == source; })) { markCorrupt(stream); return; }
         samples.push_back({source, UnknownObjectKind(kind), retained != 0});
@@ -46,7 +49,7 @@ void readScienceSamples(QDataStream& stream, GameState& state, bool playerTurn)
     if (!readCount(in, count) || count != state.unknownObjects.size()) { markCorrupt(stream); return; }
     for (auto& object : state.unknownObjects) {
         quint32 id{}; quint8 recovered{}; in >> id >> recovered;
-        if (id != object.id || recovered > 1) { markCorrupt(in); break; }
+        if (id != object.id || recovered > 1 || (recovered && unknown_object_is_transient(object.kind))) { markCorrupt(in); break; }
         object.sampleRecovered = recovered != 0;
     }
     if (!readCount(in, count) || count != state.planets.size()) { markCorrupt(stream); return; }

@@ -446,12 +446,13 @@ double sensor_sweep_cloud_slope(const GameState& state)
 
 struct SweepInterference {
     const detail::FlightSensorFields* fields{};
+    double factor{1.0};
     std::optional<std::vector<SensorInterferenceSpan>> spans;
 
     double strength_at(const GameState& state, PlayerId owner, Position position, std::uint64_t turn) const
     {
-        return fields ? detail::flight_sensor_interference(*fields, owner, position)
-            : sensor_interference(state, owner, position, turn);
+        return factor * (fields ? detail::flight_sensor_interference(*fields, owner, position)
+            : sensor_interference(state, owner, position, turn));
     }
 };
 
@@ -486,7 +487,7 @@ bool sweep_reaches_target(const GameState& state, const detail::FleetSensorSweep
     }
     const auto flightLength = std::sqrt(lengthSquared);
     for (const auto& span : *interference.spans) {
-        const auto localRange = range * (1 - span.strength);
+        const auto localRange = range * (1 - interference.factor * span.strength);
         const auto nearest = std::clamp(projection, span.begin, span.end);
         if (distance_between(position(nearest), target) > localRange) continue;
         const auto at = [&](double t) {
@@ -597,6 +598,7 @@ std::optional<detail::FleetSensorSweep> detail::prepare_fleet_sensor_sweep(
     sweep.geologicalRange = geological_scanner_range(state, fleet, turn);
     sweep.anomalyDetector = !state.wormholes.empty() && fleet_has_anomaly_detector(state, fleet);
     if (!sweep.scannerRange && sweep.geologicalRange <= 0 && !sweep.anomalyDetector) return std::nullopt;
+    sweep.interferenceFactor = fleet_sensor_interference_factor(state, fleet);
     if (!fleet_transmits(fleet, turn) && held_report_source(state, fleet.owner, end, turn, fleet.id)) {
         // Only the passive anomaly detector can make a flyby observation
         // without transmission. Keep it in the onboard outbox immediately.
@@ -610,7 +612,7 @@ std::optional<detail::FleetSensorReadings> detail::read_fleet_sensor_sweep(
     const GameState& state, const FleetSensorSweep& sweep, std::uint64_t turn, const FlightSensorFields* fields)
 {
     FleetSensorReadings readings{sweep.owner, sweep.fleet, sweep.end, turn};
-    SweepInterference interference{fields};
+    SweepInterference interference{fields, sweep.interferenceFactor};
     if (!state.wormholes.empty()) {
         const auto range = sweep.scannerRange.value_or(0.0) * (1 - interference.strength_at(state, sweep.owner, sweep.end, turn))
             * medium_active_sensor_factor(state, sweep.end);
@@ -686,7 +688,8 @@ void observe_current_sensor_coverage(GameState& state, std::uint64_t observation
         if ((onlyFleet && fleet.id != onlyFleet) || !fleet_active_sensors(fleet, observationTurn)
             || !fleet_has_scanner(state, fleet)) continue;
         const auto range = fleet_sensor_range(state, fleet);
-        const auto signal = factor(fleet.owner, fleet.position);
+        const auto signal = (1 - sensor_interference(state, fleet, observationTurn))
+            * medium_active_sensor_factor(state, fleet.position);
         fleets.push_back({&fleet, range * signal, fleet_penetrating_sensor_range(state, fleet) * signal});
     }
     for (const auto& star : state.stars) {
@@ -729,7 +732,7 @@ void observe_current_sensor_coverage(GameState& state, std::uint64_t observation
         const detail::FleetSensorSweep sweep{
             .owner = fleet.owner, .fleet = fleet.id, .start = fleet.position, .end = fleet.position, .geologicalRange = range,
         };
-        SweepInterference interference;
+        SweepInterference interference{nullptr, fleet_sensor_interference_factor(state, fleet)};
         std::vector<PendingPlayerReport> readings;
         read_remote_geology(state, sweep, observationTurn, cloudSlope, interference, readings);
         publish_remote_geology(state, fleet.owner, readings);
