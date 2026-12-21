@@ -499,12 +499,56 @@ void later_bearings_refine_a_delivered_coarse_reading()
     }
 }
 
+void nearby_emissions_keep_their_distinct_refined_areas()
+{
+    for (const bool reverse : {false, true}) {
+        auto state = direction_finding_fixture(SignalChannel::Fast);
+        state.fleets.front().position = {550, 31};
+        state.fleets.back().position = {612, 100};
+        state.fleets[1].position = {900, 100};
+        state.emissions.front().position = {601, 21};
+        state.emissions.front().activity = SignalActivity::ActiveElectronics;
+        auto second = state.emissions.front();
+        second.id = state.nextEmissionId++;
+        second.position = {619, 39};
+        state.emissions.push_back(second);
+        if (reverse) std::reverse(state.emissions.begin(), state.emissions.end());
+
+        observe_emission_pulses(state, state.turn);
+        const auto delivered = [&](std::uint64_t turn) {
+            state.turn = turn;
+            deliver_strategic_intel(state);
+            auto reports = deliver_due_player_reports(state);
+            std::erase_if(reports, [](const auto& report) { return report.recipient != 1; });
+            return reports;
+        };
+
+        const auto coarse = delivered(14);
+        assert(coarse.size() == 1 && coarse.front().quantity == 15);
+        assert(coarse.front().position == Position(610, 30));
+        const auto refined = delivered(15);
+        assert(refined.size() == 2 && refined.front().id != refined.back().id);
+        const auto view = make_player_view(state, 1);
+        const auto& markers = view.state.players.front().strategicIntel;
+        assert(markers.size() == 2);
+        for (const auto center : {Position{605, 25}, Position{615, 35}}) {
+            assert(std::any_of(refined.begin(), refined.end(), [&](const auto& report) {
+                return report.position == center && report.quantity == kLocalizedEmissionRadiusLy;
+            }));
+            assert(std::any_of(markers.begin(), markers.end(), [&](const auto& marker) {
+                return marker.position == center && marker.radius == kLocalizedEmissionRadiusLy;
+            }));
+        }
+    }
+}
+
 int main()
 {
     independent_bearings_wait_for_both_reports();
     same_epoch_bearings_respect_geometry_silence_and_decoys();
     an_extra_receiver_preserves_a_valid_pair();
     later_bearings_refine_a_delivered_coarse_reading();
+    nearby_emissions_keep_their_distinct_refined_areas();
     two_physical_delays_and_immutable_source(); passive_reception_waits_for_real_dispatch();
     colony_forwards_silent_fleet_without_relocating_emission(); actual_fast_transmission_and_command_source();
     expendable_probe_broadcasts_at_the_final_waypoint();

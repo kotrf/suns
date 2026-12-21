@@ -47,7 +47,9 @@ Position emission_cell(Position position, double width)
 
 bool same_signal_area(Position a, double aRadius, Position b, double bRadius)
 {
-    if (aRadius == kLocalizedEmissionRadiusLy || bRadius == kLocalizedEmissionRadiusLy)
+    const bool aRefined = aRadius == kLocalizedEmissionRadiusLy;
+    const bool bRefined = bRadius == kLocalizedEmissionRadiusLy;
+    if (aRefined != bRefined)
         return same_position(emission_cell(a, kEmissionCellLy), emission_cell(b, kEmissionCellLy));
     return same_position(a, b);
 }

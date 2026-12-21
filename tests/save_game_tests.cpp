@@ -2275,7 +2275,7 @@ void delivered_emission_evidence_survives_an_old_host_save()
     assert(restored.front().emission->activity == SignalActivity::RadioTraffic);
 }
 
-void refined_emission_archive_retains_its_smaller_area()
+void refined_emission_archive_retains_distinct_areas()
 {
     SaveGameData host;
     host.mode = SessionMode::Host;
@@ -2287,13 +2287,18 @@ void refined_emission_archive_retains_its_smaller_area()
     host.state.players.push_back({2, "Remote"});
     host.pendingOrders.player = 1;
     host.state.emissions = {{.id = 1, .owner = 2, .position = {12, 22}, .emittedTurn = 10,
-        .channel = SignalChannel::Slow, .maximumRange = 600, .activity = SignalActivity::RadioTraffic}};
-    host.state.nextEmissionId = 2;
+        .channel = SignalChannel::Slow, .maximumRange = 600, .activity = SignalActivity::RadioTraffic},
+        {.id = 2, .owner = 2, .position = {4, 36}, .emittedTurn = 10,
+            .channel = SignalChannel::Slow, .maximumRange = 600, .activity = SignalActivity::RadioTraffic}};
+    host.state.nextEmissionId = 3;
     const auto observation = EmissionObservation{10, SignalChannel::Slow, SignalActivity::RadioTraffic};
     host.strategicMessages = {{.id = 1, .turn = 11, .observedTurn = 11, .recipient = 1,
         .kind = GameEventKind::EmissionDetected, .position = {10, 30}, .quantity = 15, .emission = observation},
         {.id = 2, .turn = 12, .observedTurn = 11, .recipient = 1,
             .kind = GameEventKind::EmissionDetected, .position = {15, 25},
+            .quantity = kLocalizedEmissionRadiusLy, .emission = observation},
+        {.id = 3, .turn = 12, .observedTurn = 11, .recipient = 1,
+            .kind = GameEventKind::EmissionDetected, .position = {5, 35},
             .quantity = kLocalizedEmissionRadiusLy, .emission = observation}};
     QBuffer buffer;
     QString error;
@@ -2303,12 +2308,15 @@ void refined_emission_archive_retains_its_smaller_area()
     if (!loadedArchive) std::cerr << error.toStdString() << '\n';
     assert(loadedArchive);
     const auto& archive = loaded.state.players.front().strategicIntel;
-    assert(archive.size() == 1 && archive.front().radius == kLocalizedEmissionRadiusLy);
-    assert(archive.front().position == Position(15, 25) && archive.front().deliveryTurn == 12);
-    assert(loaded.strategicMessages.back().quantity == kLocalizedEmissionRadiusLy);
+    assert(archive.size() == 2);
+    for (const auto center : {Position{15, 25}, Position{5, 35}}) {
+        assert(std::any_of(archive.begin(), archive.end(), [&](const auto& reading) {
+            return reading.position == center && reading.radius == kLocalizedEmissionRadiusLy && reading.deliveryTurn == 12;
+        }));
+    }
     const auto packet = make_player_turn(loaded, 1);
     assert(packet.state.emissions.empty() && packet.state.players.front().strategicIntel.empty());
-    assert(packet.strategicMessages.size() == 2 && packet.strategicMessages.back().contactOwner == 0);
+    assert(packet.strategicMessages.size() == 3 && packet.strategicMessages.back().contactOwner == 0);
 }
 
 void decoy_program_and_consumed_probe_round_trip()
@@ -3154,7 +3162,7 @@ int main()
     emission_pulses_and_dated_reports_round_trip();
     delivered_emission_evidence_survives_an_old_host_save();
     decoy_program_and_consumed_probe_round_trip();
-    refined_emission_archive_retains_its_smaller_area();
+    refined_emission_archive_retains_distinct_areas();
     reconnaissance_and_programs_round_trip();
     area_jammer_round_trips_in_host_and_player_turns();
     stargate_orders_round_trip();

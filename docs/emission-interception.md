@@ -96,7 +96,8 @@ The combined estimate uses a 10 ly cell and an 8 ly uncertainty radius. It
 appears when both observations would have reached headquarters. The earlier
 report can still produce the original 15 ly uncertainty marker by itself.
 Two receivers farther away can also refine an area already reported by a
-nearer receiver.
+nearer receiver. Distinct 10 ly cells keep separate refined markers even
+within the same coarse search area.
 
 Both receivers use their ordinary report paths. A packet held aboard a silent
 fleet can yield the usual interception after dispatch. The combination
