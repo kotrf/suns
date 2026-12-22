@@ -3,6 +3,7 @@
 #include "suns/game_state.hpp"
 #include "suns/stations.hpp"
 #include "suns/orbital_bases.hpp"
+#include "suns/planetary_recovery.hpp"
 #include "suns/production.hpp"
 #include "suns/ship_refit.hpp"
 
@@ -91,8 +92,11 @@ inline std::vector<SimpleProductionEstimate> simple_production_estimates(
         estimate.effectiveQuantity = effective;
         estimate.skippedQuantity = item.quantity - effective;
         const auto units = std::uint64_t(effective);
-        estimate.remainingWork = item.remainingCost;
-        if (units) estimate.remainingWork += (units - 1) * production_item_cost(state, item);
+        const bool orbitalAssistance = recovery_kind(item.kind)
+            && orbital_recovery_available(state, planet.owner, shipyardAvailable);
+        estimate.remainingWork = recovery_production_cost(item.remainingCost, orbitalAssistance);
+        if (units) estimate.remainingWork += (units - 1)
+            * recovery_production_cost(production_item_cost(state, item), orbitalAssistance);
         const bool fixed = item.kind == ProductionKind::Factory || item.kind == ProductionKind::Mine
             || item.kind == ProductionKind::AdvancedFactory || item.kind == ProductionKind::AdvancedMine
             || industry_upgrade_kind(item.kind)

@@ -5,6 +5,7 @@
 #include <QDialog>
 #include <QTableWidget>
 #include "suns/stations.hpp"
+#include "suns/planetary_recovery.hpp"
 #include "suns/production.hpp"
 #include <QSpinBox>
 #include <QCheckBox>
@@ -151,11 +152,38 @@ struct MainWindowTestAccess {
         w.pendingOrders_={1,{}}; w.pendingDescriptions_.clear();
         w.selection_.star=p.star; w.rebuildScene(); w.refreshProductionQueue();
     }
-    static void contaminationFixture(MainWindow& w)
+    static void contaminationFixture(MainWindow& w, bool orbitalAssistance = false)
     {
         recoveryFixture(w); auto& p=w.state_.planets.front(); p.warDamage.contamination=22;
+        if (orbitalAssistance)
+            w.state_.players.front().technology.levels[std::size_t(ResearchField::Construction)] = kOrbitalRecoveryConstructionLevel;
         w.rebuildScene();
         w.refreshProductionQueue();
+    }
+    static void recoveryAfterStationWork(MainWindow& w, bool addsShipyard)
+    {
+        contaminationFixture(w, true);
+        auto& colony = w.state_.planets.front();
+        colony.population = 4 * kPopulationPerProductionUnit;
+        colony.industry = 0;
+        const auto refit = addsShipyard ? OrbitalStationId{} : w.state_.orbitalStations.front().id;
+        if (addsShipyard) w.state_.orbitalStations.clear();
+        assert(queue_station_construction(w.state_, colony.owner, {
+            colony.id, {.loadout = {.shipyard = addsShipyard}, .refitStation = refit}}));
+        colony.productionQueue.front().remainingCost = 1;
+        set_survey_level(w.state_, colony.owner, colony.star, SurveyLevel::DeepSurvey, w.state_.turn);
+        w.rebuildScene();
+        w.refreshProductionQueue();
+    }
+    static QString assistedRecoverySummary(MainWindow& w)
+    {
+        contaminationFixture(w, true);
+        auto& colony = w.state_.planets.front();
+        colony.productionQueue = {{ProductionKind::CleanupContamination, 6}};
+        set_survey_level(w.state_, colony.owner, colony.star, SurveyLevel::DeepSurvey, w.state_.turn);
+        w.rebuildScene();
+        w.refreshProductionQueue();
+        return w.selectedPlanetPanelSummary();
     }
     static void stationDesigner(MainWindow& w) { w.openStationDesigner(); }
     static const GameState& state(const MainWindow& w) { return w.state_; }
@@ -528,4 +556,32 @@ int main(int argc, char** argv)
     assert(suns::MainWindowTestAccess::colony(window).warDamage.contamination==0);
     assert(suns::MainWindowTestAccess::colony(window).productionQueue.empty() && !add->isEnabled());
 
+    suns::MainWindowTestAccess::contaminationFixture(window, true);
+    kind->setCurrentIndex(kind->findData(int(suns::ProductionKind::CleanupContamination)));
+    assert(add->isEnabled() && add->toolTip().contains("3 resources"));
+    quantity->setValue(2);
+    add->click();
+    const auto* assisted = tree->topLevelItem(0);
+    assert(assisted && assisted->text(2) == "6" && assisted->text(3) == QString::fromUtf8("—"));
+    assert(assisted->toolTip(1).contains("orbital shipyard doubles recovery work"));
+
+    for (const bool addsShipyard : {false, true}) {
+        suns::MainWindowTestAccess::recoveryAfterStationWork(window, addsShipyard);
+        kind->setCurrentIndex(kind->findData(int(suns::ProductionKind::CleanupContamination)));
+        const auto price = QString::number(addsShipyard ? 3 : 6);
+        assert(tree->topLevelItemCount() == 1 && add->isEnabled());
+        assert(add->toolTip().contains(price + " resources"));
+        quantity->setValue(1);
+        add->click();
+        assert(tree->topLevelItemCount() == 2 && tree->topLevelItem(1)->text(2) == price);
+        suns::MainWindowTestAccess::advance(window);
+        const auto& colony = suns::MainWindowTestAccess::colony(window);
+        assert(colony.warDamage.contamination == (addsShipyard ? 10 : 20));
+        if (addsShipyard) assert(colony.productionQueue.empty());
+        else assert(colony.productionQueue.size() == 1 && colony.productionQueue.front().remainingCost == 3);
+    }
+
+    const auto summary = suns::MainWindowTestAccess::assistedRecoverySummary(window);
+    assert(tree->topLevelItem(0) && tree->topLevelItem(0)->text(2) == "3");
+    assert(summary.contains("Contamination cleanup — 3 production remaining"));
 }

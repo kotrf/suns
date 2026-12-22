@@ -301,10 +301,13 @@ void MainWindow::refreshProductionControls()
     if (industry_upgrade_kind(selected)) {
         add->setToolTip(QString("Convert an existing basic installation; total buildings and workforce limit stay unchanged. %1 unreserved basic units remain.").arg(qulonglong(available)));
     } else if (reconstruction_kind(selected)) {
-        add->setToolTip(available ? QString("Restore existing ruins through ordinary production and minerals. %1 unreserved units remain.").arg(qulonglong(available))
+        add->setToolTip(available ? QString("Restore one installation for %1 production and its minerals. %2 unreserved units remain.")
+            .arg(recovery_production_cost(production_cost(selected), productionControls_.orbitalRecovery))
+            .arg(qulonglong(available))
             : "No unreserved ruins of this kind remain on this colony.");
     } else if (selected == ProductionKind::CleanupContamination) {
-        add->setToolTip(available ? "Remove up to 10 contamination for 6 resources and B/G 1/1 kt per unit. Natural decay: 2/year; surplus work retires without further charge."
+        add->setToolTip(available ? QString("Remove up to 10 contamination for %1 resources and B/G 1/1 kt per unit.")
+            .arg(recovery_production_cost(production_cost(selected), productionControls_.orbitalRecovery))
             : "No unreserved contamination remains on this colony.");
     } else add->setToolTip({});
 }
@@ -374,7 +377,9 @@ void MainWindow::refreshProductionQueue()
     productionControls_.ruinedFactories = reconstruction_available(*projectedPlanet, ProductionKind::ReconstructFactory);
     productionControls_.ruinedMines = reconstruction_available(*projectedPlanet, ProductionKind::ReconstructMine);
     productionControls_.cleanupUnits = cleanup_units_available(*projectedPlanet);
-    refreshProductionControls();
+    const auto* knownStation = known_orbital_station(received, planet->owner, planet->id);
+    bool shipyardAvailable = knownStation && orbital_station_has_module(*knownStation, OrbitalStationModule::Shipyard);
+    const bool orbitalRecoveryNow = orbital_recovery_available(forecastState, projectedPlanet->owner, shipyardAvailable);
     auto availableMinerals = projectedPlanet->minerals;
     std::optional<NativeOrbitalSupportQuote> nativeSupport;
     if (native_orbital_race(forecastState, projectedPlanet->owner)) {
@@ -386,8 +391,6 @@ void MainWindow::refreshProductionQueue()
     const auto output = nativeSupport ? nativeSupport->output
         : net_colony_output(forecastState,*projectedPlanet,firstTurnMining);
     const auto guaranteedResearch = colony_research_allocation(forecastState, *projectedPlanet, output);
-    const auto* knownStation = known_orbital_station(received, planet->owner, planet->id);
-    bool shipyardAvailable = knownStation && orbital_station_has_module(*knownStation, OrbitalStationModule::Shipyard);
     // One bounded pass at today's rate/stocks; do not resolve future years in UI.
     const auto estimates = simple_production_estimates(forecastState, *projectedPlanet, queue,
         output - guaranteedResearch, availableMinerals, shipyardAvailable);
@@ -427,13 +430,21 @@ void MainWindow::refreshProductionQueue()
             .arg(planet->mines - std::min(planet->mines, planet->advancedMines)).arg(planet->advancedMines));
     if(ruinedFactories || ruinedMines || planet->warDamage.factoriesReconstructed || planet->warDamage.minesReconstructed)
         productionQueueSummary_->setText(productionQueueSummary_->text()
-            + QString("<br>War ruins: %1 factories / %2 mines. Natural repair: 0/year.<br>Reconstruct each factory: 4 resources; mine: 3 resources; ordinary unit minerals. Completion restores one working installation.")
-                .arg(qulonglong(ruinedFactories)).arg(qulonglong(ruinedMines)));
+            + QString("<br>War ruins: %1 factories / %2 mines. Reconstruct a factory for %3 resources or a mine for %4, plus unit minerals.")
+                .arg(qulonglong(ruinedFactories)).arg(qulonglong(ruinedMines))
+                .arg(recovery_production_cost(production_cost(ProductionKind::ReconstructFactory), orbitalRecoveryNow))
+                .arg(recovery_production_cost(production_cost(ProductionKind::ReconstructMine), orbitalRecoveryNow)));
     if(planet->warDamage.contamination || planet->warDamage.lastCleanupTurn)
         productionQueueSummary_->setText(productionQueueSummary_->text()
-            + QString("<br>Contamination: %1/100; Hab penalty: %2 points. Natural decay: 2/year (%3 years to clear without new attacks).<br>Cleanup unit: up to 10 points for 6 resources and B/G 1/1 kt. Competes with ordinary construction.")
+            + QString("<br>Contamination: %1/100. Hab penalty: %2 points. Natural decay: 2/year (%3 years to clear without new attacks).<br>Remove up to 10 points for %4 resources and B/G 1/1 kt per cleanup unit.")
                 .arg(planet->warDamage.contamination).arg(contamination_habitability_penalty(received,pendingOrders_.player,*planet))
-                .arg((planet->warDamage.contamination+1)/2));
+                .arg((planet->warDamage.contamination+1)/2)
+                .arg(recovery_production_cost(production_cost(ProductionKind::CleanupContamination), orbitalRecoveryNow)));
+    if (ruinedFactories || ruinedMines || planet->warDamage.contamination)
+        productionQueueSummary_->setText(productionQueueSummary_->text()
+            + (orbitalRecoveryNow ? QString("<br>Orbital recovery active. Each resource completes two work points.")
+                : QString("<br>Construction %1 and a friendly orbital shipyard enable orbital recovery.")
+                    .arg(kOrbitalRecoveryConstructionLevel)));
     const auto fullSummary = productionQueueSummary_->text();
     if (auto* details = findChild<QLabel*>("productionExtendedSummary")) details->setText(fullSummary);
     if (productionQueueSummary_->property("compactColonySummary").toBool()) {
@@ -501,9 +512,17 @@ void MainWindow::refreshProductionQueue()
         if (automatic) {
             details += QString("\nPersistent rule: up to %1 units each year; queue priority applies. Impossible work is skipped during actual turn resolution.").arg(item.quantity);
         }
-        if(item.kind==ProductionKind::CleanupContamination) details+="\nRemoves up to 10 contamination for 6 resources and B/G 1/1 kt. Natural decay and retirement of unneeded work are resolved during actual turns.";
-        if(reconstruction_kind(item.kind)) details+=QString("\nRestores one ruined %1 for %2 production and the minerals above. Normal queue priority applies; obsolete surplus work retires during actual turn resolution.")
-            .arg(item.kind==ProductionKind::ReconstructFactory?"factory":"mine").arg(production_cost(item.kind));
+        if (recovery_kind(item.kind)) {
+            const bool orbitalAssistance = orbital_recovery_available(forecastState, projectedPlanet->owner, shipyardAvailable);
+            const auto unitCost = recovery_production_cost(production_cost(item.kind), orbitalAssistance);
+            if (item.kind == ProductionKind::CleanupContamination)
+                details += QString("\nRemoves up to 10 contamination for %1 resources and B/G 1/1 kt. Natural decay can retire unneeded work.")
+                    .arg(unitCost);
+            else
+                details += QString("\nRestores one ruined %1 for %2 production and the minerals above.")
+                    .arg(item.kind == ProductionKind::ReconstructFactory ? "factory" : "mine").arg(unitCost);
+            if (orbitalAssistance) details += "\nThe orbital shipyard doubles recovery work per resource.";
+        }
         if (engineering_kind(item.kind))
             details+="\nLong engineering project: at most 80 work/year; I/B/G 0.10/0.05/0.10 kt per actual work. Remaining minerals exclude already paid work. Removing this queue item pauses construction and retains investment; manage output and dismantling in Planetary engineering.";
         if (item.kind == ProductionKind::Terraforming) details += QString("\nEach unit costs %1 production and shifts one physical axis by 1 point. Hab improvement may differ.").arg(kTerraformingCost);
@@ -512,6 +531,8 @@ void MainWindow::refreshProductionQueue()
         if (item.kind == ProductionKind::OrbitalStation && estimates[index].completionTurn)
             shipyardAvailable = !item.station || item.station->loadout.shipyard;
     }
+    productionControls_.orbitalRecovery = orbital_recovery_available(forecastState, projectedPlanet->owner, shipyardAvailable);
+    refreshProductionControls();
 
     if (!queue.empty()) {
         const auto selectedRow = previousPlanet == planet->id
