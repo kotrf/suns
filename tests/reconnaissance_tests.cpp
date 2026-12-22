@@ -1,6 +1,7 @@
 #include "suns/reconnaissance.hpp"
 #include "suns/player_knowledge.hpp"
 #include "suns/campaign.hpp"
+#include "suns/equipment.hpp"
 #include "suns/communications.hpp"
 #include "suns/strategic_operations.hpp"
 #include "suns/turn_processor.hpp"
@@ -288,6 +289,72 @@ void waypoint_scan_emits_once_and_the_withdrawal_stays_silent()
     assert(!fleet_active_sensors(state.fleets.front(), state.turn));
 }
 
+void fitting_scan_requires_a_pulse_and_freezes_each_visible_design()
+{
+    const auto make = [](double distance, bool fittingScanner, bool pulse, bool jammer) {
+        auto state = fixture({400, 0}, {425 + distance, 0});
+        auto& observer = state.fleets.front();
+        state.shipDesigns.front().components[1] = fittingScanner ? C::ShipFittingScanner : C::RhinoScanner;
+        observer.destination = Position{425, 0};
+        observer.warp = 5;
+        if (pulse) observer.arrivalAction = FleetArrivalAction{FleetArrivalActionKind::ScanOnce};
+        observer.electronics = {EmissionMode::RadioSilence, 30};
+        if (jammer) state.shipDesigns.back().components = {C::FuelMizer, C::AreaJammer};
+        return state;
+    };
+    const auto count = [](const auto& state) {
+        const auto& reports = state.players.front().pendingPlayerReports;
+        return std::count_if(reports.begin(), reports.end(), [](const auto& report) { return report.fitting.has_value(); });
+    };
+    for (const auto& state : {make(10, false, true, false), make(10, true, false, false),
+                              make(12.1, true, true, false), make(10, true, true, true)})
+        assert(count(TurnProcessor{}.process(state, {})) == 0);
+
+    auto state = make(10.5, true, true, false);
+    const auto scanner = component_spec(C::ShipFittingScanner);
+    assert(scanner.sensorRange == 50 && scanner.penetratingSensorRange == 0);
+    const auto* technology = equipment_technology(C::ShipFittingScanner);
+    assert(technology && technology->levels[std::size_t(ResearchField::Electronics)] == 10);
+    state.shipDesigns.push_back({11, 2, "Second private design", ShipHullType::Scout,
+        {C::FuelMizer, C::RhinoScanner}});
+    state.shipDesigns.push_back({12, 2, "Cloaked escort", ShipHullType::Frigate,
+        {C::FuelMizer, C::SuperStealthCloak}});
+    state.nextShipDesignId = 13;
+    auto& target = state.fleets.back();
+    target.ships.push_back({11, 1});
+    target.ships.push_back({12, 1});
+    assert(ship_design_cloak_fraction(state.shipDesigns.back()) > 0.2);
+    const auto targetId = target.id;
+    const auto observerId = state.fleets.front().id;
+    const auto observation = state.turn + 1;
+    state = TurnProcessor{}.process(state, {});
+    assert(count(state) == 1);
+    const auto& reports = state.players.front().pendingPlayerReports;
+    const auto pending = std::find_if(reports.begin(), reports.end(), [](const auto& report) { return report.fitting.has_value(); });
+    assert(pending->deliveryTurn == kAwaitingTransmission && pending->transmissionFleet == observerId);
+    const auto fitting = *pending->fitting;
+    assert(fitting.fleet == targetId && fitting.observedTurn == observation && fitting.designs.size() == 2);
+    assert(fleet_fitting_observation_valid(fitting));
+    assert(fitting.designs[0].hull == ShipHullType::SmallFreighter);
+    assert(fitting.designs[1].hull == ShipHullType::Scout);
+    assert(make_player_view(state, 1).state.players.front().fleetFittings.empty());
+    assert(make_player_view(state, 2).state.players.front().fleetFittings.empty());
+
+    state.fleets.back().ships = {{12, 1}};
+    state.shipDesigns[state.shipDesigns.size() - 2].components = {C::FuelMizer};
+    state.fleets.front().electronics = {EmissionMode::Standard};
+    dispatch_fleet_report_outbox(state);
+    state.turn += 100;
+    const auto messages = deliver_due_player_reports(state);
+    const auto event = std::find_if(messages.begin(), messages.end(), [](const auto& report) {
+        return report.kind == GameEventKind::FleetFittingScanned;
+    });
+    assert(event != messages.end() && event->quantity == 2 && event->observedTurn == observation);
+    const auto received = make_player_view(state, 1).state;
+    assert((received.players.front().fleetFittings == std::vector{fitting}));
+    assert(find_ship_design(received, 11) == nullptr && find_ship_design(received, 12) == nullptr);
+}
+
 void passive_signature_depends_on_mass_and_actual_motion()
 {
     auto state = fixture();
@@ -347,6 +414,7 @@ void wake_on_contact_uses_the_flown_warp()
 
 int main()
 {
+    fitting_scan_requires_a_pulse_and_freezes_each_visible_design();
     detached_snapshot_survives_both_fleets();
     confidence_hysteresis_and_knowledge();
     one_receiver_keeps_dispatched_and_held_contacts_separate();

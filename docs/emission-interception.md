@@ -86,3 +86,21 @@ adds a year of decoding to addressed packets. The signal still reaches
 interceptors along the same wavefront. Timing is selected at dispatch and
 remains attached to the packet. Specialized SIGINT and authentication
 remain design candidates.
+
+## Direction finding
+
+At Electronics 12, two receivers can narrow the search area for a strong
+signal they intercept in the same year. The receivers must be at least 20 ly
+apart. Their bearings must differ by at least 30° from parallel or opposite.
+The combined estimate uses a 10 ly cell and an 8 ly uncertainty radius. It
+appears when both observations would have reached headquarters. The earlier
+report can still produce the original 15 ly uncertainty marker by itself.
+Two receivers farther away can also refine an area already reported by a
+nearer receiver. Distinct 10 ly cells keep separate refined markers even
+within the same coarse search area.
+
+Both receivers use their ordinary report paths. A packet held aboard a silent
+fleet can yield the usual interception after dispatch. The combination
+requires both receivers to dispatch in the observation year. A deceptive
+signal can yield a refined false area under the same rules. The dated estimate
+preserves the original emission year and keeps the sender and contents unknown.

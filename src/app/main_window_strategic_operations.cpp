@@ -147,6 +147,8 @@ void MainWindow::installStrategicOperations()
             text += QString("\nArea Jammer %1 at last onboard report. Radius %2 ly. Hostile detection range −%3%.")
                 .arg(fleet_area_jammer_active(state_, known, confirmed_fleet_telemetry(state_, *fleet).observedTurn) ? "active" : "inactive")
                 .arg(kAreaJammerRangeLy).arg(kAreaJammerSensorReduction * 100);
+        if (fleet_sensor_interference_factor(receivedPlayerState(), known) < 1)
+            text += "\nCountermeasure Array halves the fleet's sensor interference.";
         if (known.electronics.resumeTurn) text += QString(" • wake year %1").arg(qulonglong(known.electronics.resumeTurn));
         if(known.electronics.burstInterval) text+=QString(" • window every %1 yr, first %2%3").arg(known.electronics.burstInterval)
             .arg(qulonglong(known.electronics.firstBurstTurn)).arg(known.electronics.activeBurst?" (active scan)":" (comms only)");
@@ -210,12 +212,13 @@ void MainWindow::renderStrategicObjects()
         const double radius = std::max(2.0,intel.radius);
         auto* circle = scene_->addEllipse(intel.position.x-radius,intel.position.y-radius,radius*2,radius*2,pen);
         circle->setZValue(-12); circle->setAcceptedMouseButtons(Qt::NoButton);
-        circle->setToolTip(intel.type == StrategicObjectKind::Emission ? QString("Unidentified %1 emission area, uncertainty %2 ly; emitted year %3; intercepted year %4; received year %5. Emission-time position; current source unknown.%6")
+        circle->setToolTip(intel.type == StrategicObjectKind::Emission ? QString("Unidentified %1 emission area, uncertainty %2 ly; emitted year %3; intercepted year %4; received year %5. Emission-time position; current source unknown.%6%7")
             .arg(intel.emission ? (intel.emission->channel==SignalChannel::Slow?"slow-channel":"fast-channel") : "legacy")
             .arg(intel.radius).arg(qulonglong(intel.emission?intel.emission->emittedTurn:intel.observedTurn))
             .arg(qulonglong(intel.observedTurn)).arg(qulonglong(intel.deliveryTurn))
             .arg(intel.emission && intel.emission->activity != SignalActivity::Unclassified
                 ? QString("\nObserved pattern — %1.").arg(signal_activity_name(intel.emission->activity)) : QString{})
+            .arg(intel.radius == kLocalizedEmissionRadiusLy ? "\nReceiver bearings combined." : "")
             : intel.type == StrategicObjectKind::Wreck ? QString("%1 wreck %2 — recover within 10 ly; expires year %3; observed year %4")
                 .arg(intel.kind == 1 ? "Mineral" : "Scientific").arg(intel.id).arg(intel.quantity,0,'f',0).arg(qulonglong(intel.observedTurn))
             : QString("%1 minefield %2 — %3 mines, safe Warp %4; observed year %5").arg(intel.kind == 1 ? "Heavy" : intel.kind == 2 ? "Speed trap" : "Standard")

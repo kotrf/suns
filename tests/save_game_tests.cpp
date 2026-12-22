@@ -2275,6 +2275,50 @@ void delivered_emission_evidence_survives_an_old_host_save()
     assert(restored.front().emission->activity == SignalActivity::RadioTraffic);
 }
 
+void refined_emission_archive_retains_distinct_areas()
+{
+    SaveGameData host;
+    host.mode = SessionMode::Host;
+    host.playerTokens = {{1, 85}, {2, 86}};
+    host.campaignId = 84;
+    host.turnToken = 85;
+    host.state = make_demo_game();
+    host.state.turn = 13;
+    host.state.players.push_back({2, "Remote"});
+    host.pendingOrders.player = 1;
+    host.state.emissions = {{.id = 1, .owner = 2, .position = {12, 22}, .emittedTurn = 10,
+        .channel = SignalChannel::Slow, .maximumRange = 600, .activity = SignalActivity::RadioTraffic},
+        {.id = 2, .owner = 2, .position = {4, 36}, .emittedTurn = 10,
+            .channel = SignalChannel::Slow, .maximumRange = 600, .activity = SignalActivity::RadioTraffic}};
+    host.state.nextEmissionId = 3;
+    const auto observation = EmissionObservation{10, SignalChannel::Slow, SignalActivity::RadioTraffic};
+    host.strategicMessages = {{.id = 1, .turn = 11, .observedTurn = 11, .recipient = 1,
+        .kind = GameEventKind::EmissionDetected, .position = {10, 30}, .quantity = 15, .emission = observation},
+        {.id = 2, .turn = 12, .observedTurn = 11, .recipient = 1,
+            .kind = GameEventKind::EmissionDetected, .position = {15, 25},
+            .quantity = kLocalizedEmissionRadiusLy, .emission = observation},
+        {.id = 3, .turn = 12, .observedTurn = 11, .recipient = 1,
+            .kind = GameEventKind::EmissionDetected, .position = {5, 35},
+            .quantity = kLocalizedEmissionRadiusLy, .emission = observation}};
+    QBuffer buffer;
+    QString error;
+    SaveGameData loaded;
+    assert(buffer.open(QIODevice::ReadWrite) && write_save_game(buffer, host, error) && buffer.seek(0));
+    const auto loadedArchive = read_save_game(buffer, loaded, error);
+    if (!loadedArchive) std::cerr << error.toStdString() << '\n';
+    assert(loadedArchive);
+    const auto& archive = loaded.state.players.front().strategicIntel;
+    assert(archive.size() == 2);
+    for (const auto center : {Position{15, 25}, Position{5, 35}}) {
+        assert(std::any_of(archive.begin(), archive.end(), [&](const auto& reading) {
+            return reading.position == center && reading.radius == kLocalizedEmissionRadiusLy && reading.deliveryTurn == 12;
+        }));
+    }
+    const auto packet = make_player_turn(loaded, 1);
+    assert(packet.state.emissions.empty() && packet.state.players.front().strategicIntel.empty());
+    assert(packet.strategicMessages.size() == 3 && packet.strategicMessages.back().contactOwner == 0);
+}
+
 void decoy_program_and_consumed_probe_round_trip()
 {
     QTemporaryDir dir;
@@ -2906,6 +2950,145 @@ void remote_production_warning_state_stays_on_the_host()
     assert(resumed.state.planets[0].productionWaitingForShipyard);
 }
 
+void transient_echo_round_trips_before_and_after_expiry()
+{
+    SaveGameData input;
+    input.campaignId = 91;
+    input.turnToken = 92;
+    input.pendingOrders.player = 1;
+    input.state = make_demo_game();
+    input.state.turn = 20;
+    const ObjectObservation observation{.id = 7, .position = {350, 100}, .level = ObjectKnowledgeLevel::Classified,
+        .kind = UnknownObjectKind::SubspaceEcho, .observedTurn = 19, .receivedTurn = 20, .expiresTurn = 26};
+    input.state.nextUnknownObjectId = 8;
+    input.state.unknownObjects.push_back({.id = 7, .position = observation.position,
+        .kind = UnknownObjectKind::SubspaceEcho, .expiresTurn = 26});
+    input.state.players.front().objectKnowledge.push_back(observation);
+    input.strategicMessages = {{.id = 1, .turn = 20, .observedTurn = 19, .recipient = 1,
+        .kind = GameEventKind::UnknownObjectObserved, .position = observation.position, .objectObservation = observation}};
+    const auto read = [](const SaveGameData& save) {
+        QBuffer buffer;
+        QString error;
+        SaveGameData loaded;
+        assert(buffer.open(QIODevice::ReadWrite) && write_save_game(buffer, save, error) && buffer.seek(0));
+        assert(read_save_game(buffer, loaded, error));
+        return loaded;
+    };
+    const auto loaded = read(input);
+    assert(loaded.state.unknownObjects.front().expiresTurn == 26);
+    assert(loaded.state.players.front().objectKnowledge.front() == observation);
+    assert(loaded.strategicMessages.front().objectObservation == observation);
+    input.state.turn = 25;
+    advance_unknown_objects(input.state);
+    ++input.state.turn;
+    const auto expired = read(input);
+    assert(expired.state.unknownObjects.empty());
+    assert(expired.state.players.front().objectKnowledge.front() == observation);
+    assert(expired.strategicMessages.front().objectObservation == observation);
+}
+
+void mini_six_evidence_and_fitting_orders_round_trip()
+{
+    SaveGameData host;
+    host.mode = SessionMode::Host;
+    host.campaignId = 300;
+    host.turnToken = 11;
+    host.state = make_demo_game();
+    auto& state = host.state;
+    state.players.push_back({2, "Foreign"});
+    state.turn = 6;
+    host.playerTokens = {{1, host.turnToken}, {2, 12}};
+    host.pendingOrders.player = 1;
+    const FleetFittingObservation fitting{22, 2, 4, {{ShipHullType::Scout,
+        autoplace_ship_components(ShipHullType::Scout, {ShipComponentType::FuelMizer, ShipComponentType::ShipFittingScanner})}}};
+    auto& own = state.players.front();
+    own.fleetFittings = {fitting};
+    PendingPlayerReport pending;
+    pending.kind = PlayerReportKind::FleetFittingScanned;
+    pending.observedTurn = 6;
+    pending.deliveryTurn = 9;
+    pending.fleet = 22;
+    pending.contactOwner = 2;
+    pending.quantity = 1;
+    pending.fitting = fitting;
+    pending.fitting->observedTurn = pending.observedTurn;
+    pending.fitting->designs[0].placements = autoplace_ship_components(ShipHullType::Scout, {ShipComponentType::FuelMizer});
+    own.pendingPlayerReports.push_back(pending);
+    queue_player_report(state, 1, PlayerReportKind::ProductionCompleted, state.stars.front().position,
+        6, state.stars.front().id, state.planets.front().id, 0, 0, ProductionKind::Terraforming, 1);
+    own.pendingPlayerReports.back().terraformingHabitability = -5;
+    host.strategicMessages = {{.id = 17, .turn = 5, .observedTurn = 4, .recipient = 1,
+        .kind = GameEventKind::ProductionCompleted, .star = 1, .planet = 1,
+        .productionKind = ProductionKind::Terraforming, .terraformingHabitability = 15},
+        {.id = 18, .turn = 4, .observedTurn = 4, .recipient = 1, .kind = GameEventKind::ProductionCompleted,
+            .star = 1, .planet = 1, .productionKind = ProductionKind::Terraforming}};
+    const auto roundTrip = [](const SaveGameData& input) {
+        SaveGameData loaded;
+        QBuffer bytes;
+        QString error;
+        assert(bytes.open(QIODevice::ReadWrite));
+        assert(write_save_game(bytes, input, error) && bytes.seek(0));
+        assert(read_save_game(bytes, loaded, error));
+        return loaded;
+    };
+    const auto restarted = roundTrip(host);
+    assert(restarted.state.players.front().fleetFittings == own.fleetFittings);
+    assert(restarted.state.players.front().pendingPlayerReports[0].fitting == pending.fitting);
+    assert(restarted.state.players.front().pendingPlayerReports[1].terraformingHabitability == -5);
+    const auto client = roundTrip(make_player_turn(host, 1));
+    assert(client.state.players.front().fleetFittings == own.fleetFittings);
+    assert(client.state.players.front().pendingPlayerReports.empty());
+    assert(client.strategicMessages.front().terraformingHabitability == 15);
+    assert(!client.strategicMessages.back().terraformingHabitability);
+    const auto foreign = roundTrip(make_player_turn(host, 2));
+    assert(foreign.state.players.front().fleetFittings.empty() && foreign.strategicMessages.empty());
+
+    const CreateShipDesignOrder fit{.name = "Close survey", .hull = ShipHullType::Scout,
+        .components = {ShipComponentType::FuelMizer, ShipComponentType::ShipFittingScanner},
+        .placements = fitting.designs.front().placements};
+    for (const bool draft : {false, true}) {
+        TurnOrderFileData packet{host.campaignId, state.turn, host.turnToken, {1, {fit}}, {"Design close survey"},
+            draft ? std::optional<std::uint32_t>{2} : std::nullopt};
+        QBuffer bytes;
+        QString error;
+        assert(bytes.open(QIODevice::ReadWrite) && write_turn_orders(bytes, packet, error) && bytes.seek(0));
+        TurnOrderFileData read;
+        assert(read_turn_orders(bytes, read, error));
+        assert(read.networkOrdersRevision == packet.networkOrdersRevision);
+        const auto& design = std::get<CreateShipDesignOrder>(read.orders.orders.front());
+        assert(design.components == fit.components && design.placements == fit.placements);
+    }
+}
+
+void countermeasure_array_survives_design_and_order_serialization()
+{
+    SaveGameData host;
+    host.campaignId = 301;
+    host.turnToken = 17;
+    host.state = make_demo_game();
+    host.pendingOrders.player = 1;
+    const std::vector components{ShipComponentType::FuelMizer, ShipComponentType::RhinoScanner,
+        ShipComponentType::CountermeasureArray};
+    const auto placements = autoplace_ship_components(ShipHullType::Frigate, components);
+    assert(placements.size() == components.size());
+    host.state.shipDesigns.push_back({100, 1, "Protected survey", ShipHullType::Frigate, components, placements});
+    host.state.nextShipDesignId = 101;
+    QBuffer bytes;
+    QString error;
+    assert(bytes.open(QIODevice::ReadWrite) && write_save_game(bytes, host, error) && bytes.seek(0));
+    SaveGameData loaded;
+    assert(read_save_game(bytes, loaded, error));
+    assert(find_ship_design(loaded.state, 100)->placements == placements);
+    const CreateShipDesignOrder fit{"Protected survey II", ShipHullType::Frigate, components, placements};
+    const TurnOrderFileData draft{host.campaignId, host.state.turn, host.turnToken, {1, {fit}},
+        {"Protected survey II"}, 7};
+    QBuffer orders;
+    assert(orders.open(QIODevice::ReadWrite) && write_turn_orders(orders, draft, error) && orders.seek(0));
+    TurnOrderFileData read;
+    assert(read_turn_orders(orders, read, error) && read.networkOrdersRevision == 7);
+    assert(std::get<CreateShipDesignOrder>(read.orders.orders.front()).placements == placements);
+}
+
 void long_campaign_archive_round_trips_and_failed_replacement_keeps_the_save()
 {
     QTemporaryDir directory;
@@ -2956,6 +3139,9 @@ void long_campaign_archive_round_trips_and_failed_replacement_keeps_the_save()
 
 int main()
 {
+    mini_six_evidence_and_fitting_orders_round_trip();
+    transient_echo_round_trips_before_and_after_expiry();
+    countermeasure_array_survives_design_and_order_serialization();
     remote_production_warning_state_stays_on_the_host();
     long_campaign_archive_round_trips_and_failed_replacement_keeps_the_save();
     scheduled_gate_routes_round_trip_pending_packets_and_private_evidence();
@@ -2976,6 +3162,7 @@ int main()
     emission_pulses_and_dated_reports_round_trip();
     delivered_emission_evidence_survives_an_old_host_save();
     decoy_program_and_consumed_probe_round_trip();
+    refined_emission_archive_retains_distinct_areas();
     reconnaissance_and_programs_round_trip();
     area_jammer_round_trips_in_host_and_player_turns();
     stargate_orders_round_trip();

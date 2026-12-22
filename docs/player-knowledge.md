@@ -114,6 +114,10 @@ flags for suppressing repeated production warnings. Only the delivered warning
 conveys the shortage. On other worlds a deep survey can indicate structures
 without revealing whether a rival has excavated them or what it received.
 
+Each ordinary terraforming step records habitability at its own completion
+boundary. The report uses that percentage and year after delivery. Historical
+reports without a recorded percentage keep their original text.
+
 Message rows retain an archive offset and event ID, checked together before
 display. Filters age even in a year without new reports. Message names and
 map navigation follow received contacts until a loss report arrives.

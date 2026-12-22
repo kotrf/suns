@@ -10,6 +10,7 @@ struct ProductionCompletion {
     std::size_t originalIndex{};
     bool finishedBatch{};
     std::uint32_t localQuantity{};
+    std::optional<std::int32_t> terraformingHabitability;
 };
 
 struct ColonyProductionResolution {

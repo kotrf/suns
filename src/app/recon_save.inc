@@ -90,7 +90,8 @@ void readAftermathObservation(QDataStream& s,PlanetAftermathObservation& x)
 }
 void writeObjectObservation(QDataStream& s,const ObjectObservation& x)
 {
-    if((x.velocity || (x.kind && unknown_object_is_moving(*x.kind))) && !object_observation_valid(x)) {s.setStatus(QDataStream::WriteFailed);return;}
+    if((x.velocity || x.expiresTurn || (x.kind && (unknown_object_is_moving(*x.kind) || unknown_object_is_transient(*x.kind))))
+        && !object_observation_valid(x)) {s.setStatus(QDataStream::WriteFailed);return;}
     s << quint32(x.id); writePosition(s,x.position);
     s << x.uncertainty << quint8(x.level) << quint8(x.kind.has_value());
     if(x.kind) s << quint8(*x.kind);
@@ -98,10 +99,11 @@ void writeObjectObservation(QDataStream& s,const ObjectObservation& x)
     if(x.kind && unknown_object_is_moving(*x.kind)) {
         s << quint8(x.velocity.has_value());if(x.velocity)writePosition(s,*x.velocity);
     }
+    if (x.kind && unknown_object_is_transient(*x.kind)) s << quint64(x.expiresTurn);
 }
 void readObjectObservation(QDataStream& s,ObjectObservation& x)
 {
-    x.kind.reset();x.velocity.reset();
+    x.kind.reset();x.velocity.reset();x.expiresTurn = 0;
     quint8 level{},present{},kind{}; quint64 observed{},received{};
     s >> x.id; readPosition(s,x.position); s >> x.uncertainty >> level >> present;
     if(present>1) { markCorrupt(s); return; }
@@ -113,6 +115,11 @@ void readObjectObservation(QDataStream& s,ObjectObservation& x)
     if(x.kind && unknown_object_is_moving(*x.kind)) {
         quint8 course{};s >> course;if(course>1) {markCorrupt(s);return;}
         if(course) {Position velocity;readPosition(s,velocity);x.velocity=velocity;}
+    }
+    if (x.kind && unknown_object_is_transient(*x.kind)) {
+        quint64 expires{};
+        s >> expires;
+        x.expiresTurn = expires;
     }
     if(!object_observation_valid(x)) markCorrupt(s);
 }
@@ -129,6 +136,102 @@ void readMediumObservation(QDataStream& s,MediumObservation& x)
     x.level=MediumKnowledgeLevel(level); x.observedTurn=observed; x.receivedTurn=received;
     if (!medium_observation_valid(x)) markCorrupt(s);
 }
+void writeFleetFitting(QDataStream& stream, const FleetFittingObservation& fitting)
+{
+    if (fitting.designs.size() > kMaxCollectionItems || !fleet_fitting_observation_valid(fitting)) {
+        stream.setStatus(QDataStream::WriteFailed);
+        return;
+    }
+    stream << quint32(fitting.fleet) << quint32(fitting.owner) << quint64(fitting.observedTurn)
+        << quint32(fitting.designs.size());
+    for (const auto& design : fitting.designs) {
+        writeEnum(stream, design.hull);
+        stream << quint32(design.placements.size());
+        for (const auto& entry : design.placements) {
+            stream << quint16(entry.slot);
+            writeEnum(stream, entry.component);
+        }
+    }
+}
+
+void readFleetFitting(QDataStream& stream, FleetFittingObservation& fitting)
+{
+    quint64 observed{};
+    quint32 count{};
+    stream >> fitting.fleet >> fitting.owner >> observed;
+    fitting.observedTurn = observed;
+    if (!readCount(stream, count)) return;
+    for (quint32 index = 0; index < count; ++index) {
+        ObservedShipFitting design;
+        quint32 placements{};
+        if (!readEnum(stream, design.hull, quint8(ShipHullType::SurveyProbe))
+            || !readCount(stream, placements) || placements > hull_spec(design.hull).fittingSlots.size()) {
+            markCorrupt(stream);
+            return;
+        }
+        for (quint32 slot = 0; slot < placements; ++slot) {
+            ShipComponentPlacement entry;
+            stream >> entry.slot;
+            if (!readEnum(stream, entry.component, newestShipComponent())) return;
+            design.placements.push_back(entry);
+        }
+        fitting.designs.push_back(std::move(design));
+    }
+    if (!fleet_fitting_observation_valid(fitting)) markCorrupt(stream);
+}
+
+void writeReceivedFleetFittings(QDataStream& stream, const GameState& state)
+{
+    stream << quint32(state.players.size());
+    for (const auto& player : state.players) {
+        if (player.fleetFittings.size() > kMaxCollectionItems) {
+            stream.setStatus(QDataStream::WriteFailed);
+            return;
+        }
+        stream << quint32(player.id);
+        writeVector(stream, player.fleetFittings, writeFleetFitting);
+    }
+}
+
+void readReceivedFleetFittings(QDataStream& stream, GameState& state)
+{
+    quint32 count{};
+    if (!readCount(stream, count) || count != state.players.size()) { markCorrupt(stream); return; }
+    for (auto& player : state.players) {
+        quint32 id{};
+        stream >> id;
+        if (id != player.id || !readVector(stream, player.fleetFittings, readFleetFitting)) {
+            markCorrupt(stream);
+            return;
+        }
+        std::set<FleetId> fleets;
+        for (const auto& fitting : player.fleetFittings) {
+            if (fitting.owner == player.id || fitting.observedTurn > state.turn || !fleets.insert(fitting.fleet).second) {
+                markCorrupt(stream);
+                return;
+            }
+        }
+        for (const auto& report : player.pendingPlayerReports) {
+            if (report.fitting && (state.mediumObserver || report.fitting->owner == player.id)) {
+                markCorrupt(stream);
+                return;
+            }
+        }
+    }
+}
+
+template<class Report> bool isTerraformingCompletion(const Report& report)
+{
+    return report.kind == decltype(report.kind)::ProductionCompleted
+        && report.productionKind == ProductionKind::Terraforming;
+}
+
+bool fittingMatchesReport(const FleetFittingObservation& fitting, const PendingPlayerReport& report)
+{
+    return fitting.fleet == report.fleet && fitting.owner == report.contactOwner
+        && fitting.observedTurn == report.observedTurn && fitting.designs.size() == report.quantity;
+}
+
 template<class T> void writeReconEvidence(QDataStream& s,const T& x)
 {
     s << quint8(x.contact.has_value()); if(x.contact) writeReconContact(s,*x.contact);
@@ -137,6 +240,18 @@ template<class T> void writeReconEvidence(QDataStream& s,const T& x)
     s << quint8(x.aftermath.has_value()); if(x.aftermath) writeAftermathObservation(s,*x.aftermath);
     s << quint8(x.objectObservation.has_value()); if(x.objectObservation) writeObjectObservation(s,*x.objectObservation);
     s << quint8(x.mediumObservation.has_value()); if(x.mediumObservation) writeMediumObservation(s,*x.mediumObservation);
+    if (isTerraformingCompletion(x)) {
+        const auto habitability = x.terraformingHabitability.value_or(-128);
+        if (x.terraformingHabitability && (habitability < -100 || habitability > 100))
+            s.setStatus(QDataStream::WriteFailed);
+        else s << qint8(habitability);
+    }
+    if constexpr (std::is_same_v<T, PendingPlayerReport>) {
+        if (x.kind == PlayerReportKind::FleetFittingScanned) {
+            if (x.fitting && fittingMatchesReport(*x.fitting, x)) writeFleetFitting(s, *x.fitting);
+            else s.setStatus(QDataStream::WriteFailed);
+        }
+    }
 }
 bool reconEvidenceMatches(const PendingPlayerReport& x)
 {
@@ -211,6 +326,20 @@ template<class T> void readReconEvidence(QDataStream& s,T& x)
             else if (medium.receivedTurn!=x.turn || !same_position(medium.center,x.position)) markCorrupt(s);
         }
         if (x.kind==decltype(x.kind)::InterstellarMediumObserved && !x.mediumObservation) markCorrupt(s);
+    }
+    if (gReadSaveFormatVersion >= 141 && isTerraformingCompletion(x)) {
+        qint8 habitability{};
+        s >> habitability;
+        if (habitability != -128) {
+            if (habitability < -100 || habitability > 100) { markCorrupt(s); return; }
+            x.terraformingHabitability = habitability;
+        }
+    }
+    if constexpr (std::is_same_v<T, PendingPlayerReport>) {
+        if (x.kind == PlayerReportKind::FleetFittingScanned) {
+            readFleetFitting(s, x.fitting.emplace());
+            if (!fittingMatchesReport(*x.fitting, x)) markCorrupt(s);
+        }
     }
     if(!reconEvidenceMatches(x)) markCorrupt(s);
 }

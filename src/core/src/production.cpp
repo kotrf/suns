@@ -293,12 +293,15 @@ ColonyProductionResolution resolve_colony_production(const GameState& state, Pla
             result.engineeringSupport=item.station && station_hull_at_least(item.station->loadout.hull,OrbitalStationHullType::Starbase)
                 && item.station->loadout.shipyard;
         }
+        const auto habitability = item.kind == ProductionKind::Terraforming
+            ? std::optional{current_planet_habitability(state, planet, state.turn + 1)}
+            : std::nullopt;
         result.completions.push_back({item, origin, finishedBatch,
             item.kind == ProductionKind::UpgradeFactory ? planet.advancedFactories
             : item.kind == ProductionKind::UpgradeMine ? planet.advancedMines
             : item.kind == ProductionKind::Factory || item.kind==ProductionKind::ReconstructFactory || item.kind==ProductionKind::AdvancedFactory ? planet.industry
             : item.kind == ProductionKind::Mine || item.kind==ProductionKind::ReconstructMine || item.kind==ProductionKind::AdvancedMine ? planet.mines
-            : item.kind == ProductionKind::ColonyDefense ? planet.defenses : 0U});
+            : item.kind == ProductionKind::ColonyDefense ? planet.defenses : 0U, habitability});
     };
     std::uint32_t engineeringUsed=0;
     std::uint32_t resonanceUsed=0;

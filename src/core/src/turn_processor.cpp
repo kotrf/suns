@@ -353,6 +353,7 @@ std::uint32_t run_colony_production(GameState& state, Planet& planet)
     const auto resolved = resolve_colony_production(state, planet,
         colony_has_orbital_service(state, planet.id, planet.owner, OrbitalStationModule::Shipyard));
     const auto* star = find_star(state, planet.star);
+    std::uint32_t terraformingStep = 0;
     for (const auto& completion : resolved.completions) {
         const auto& completed = completion.item;
         if (engineering_kind(completed.kind) || completed.kind == ProductionKind::ResonanceLaboratory)
@@ -368,14 +369,21 @@ std::uint32_t run_colony_production(GameState& state, Planet& planet)
             ? (completed.shipDesign != 0 ? completed.shipDesign : kColonyShipDesignId) : ShipDesignId{0};
         const auto quantity = industry_upgrade_kind(completed.kind) || completed.kind == ProductionKind::AdvancedFactory
             || completed.kind == ProductionKind::AdvancedMine || reconstruction_kind(completed.kind) || completed.kind == ProductionKind::Factory || completed.kind == ProductionKind::Mine || completed.kind == ProductionKind::ColonyDefense
-            ? completion.localQuantity : *object;
+            ? completion.localQuantity : completion.terraformingHabitability ? ++terraformingStep : *object;
         queue_player_report(state, planet.owner, PlayerReportKind::ProductionCompleted,
             star->position, state.turn + 1, planet.star, planet.id,
             completed.kind == ProductionKind::ColonyShip ? *object : FleetId{0},
             design, completed.kind, quantity);
-        if(recovery_kind(completed.kind))
-            if(auto player=std::find_if(state.players.begin(),state.players.end(),[&](const auto& p){return p.id==planet.owner;}); player!=state.players.end())
-                player->pendingPlayerReports.back().aftermath=observe_planet_aftermath(planet,true,state.turn+1);
+        if (completion.terraformingHabitability || recovery_kind(completed.kind)) {
+            const auto player = std::find_if(state.players.begin(), state.players.end(),
+                [&](const auto& candidate) { return candidate.id == planet.owner; });
+            if (player != state.players.end()) {
+                auto& report = player->pendingPlayerReports.back();
+                report.terraformingHabitability = completion.terraformingHabitability;
+                if (recovery_kind(completed.kind))
+                    report.aftermath = observe_planet_aftermath(planet, true, state.turn + 1);
+            }
+        }
     }
     if (star && ((planet.productionWaitingForMinerals && !wasWaitingForMinerals)
         || (planet.productionWaitingForShipyard && !wasWaitingForShipyard))) {
@@ -939,6 +947,7 @@ bool execute_arrival_action(GameState& state, Fleet& fleet,
         if (fleet_has_scanner(state, fleet)) {
             fleet.waypointScanTurn = state.turn + 1;
             record_scan_transmission(state, fleet, fleet.waypointScanTurn);
+            scan_fleet_fittings(state, fleet, fleet.waypointScanTurn);
         }
         return false;
     case FleetArrivalActionKind::LoadMinerals:

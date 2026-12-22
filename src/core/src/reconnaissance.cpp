@@ -72,7 +72,7 @@ std::vector<Receiver> receivers(const GameState& s,PlayerId owner,std::uint64_t 
         const bool fastJammed = measureRadio && fast_communication_jammed_at(s, owner, f.position, turn);
         if (!hasScanner && !fastJammed && !previouslyJammed.contains({f.id, 0})) continue;
         const bool passive=!fleet_active_sensors(f,turn);
-        const double jam=sensor_interference(s,owner,f.position,turn);
+        const double jam = sensor_interference(s, f, turn);
         const double nominal = fleet_sensor_range(s, f);
         result.push_back({f.position, f.id, 0, nominal * (1-jam) * (passive ? 1 : medium_active_sensor_factor(s, f.position)),
             fleet_tachyon_fraction(s, f), jam, passive, nominal, fastJammed, f.electronics.wakeOnContactOrCombat});
@@ -222,6 +222,87 @@ std::vector<SensorStatus> known_sensor_status(const GameState& s,PlayerId owner)
         if(old==result.end()) result.push_back(status); else if(status.observedTurn>=old->observedTurn) *old=status;
     }
     return result;
+}
+
+bool fleet_fitting_observation_valid(const FleetFittingObservation& observation)
+{
+    if (!observation.fleet || !observation.owner || !observation.observedTurn || observation.designs.empty())
+        return false;
+    return std::all_of(observation.designs.begin(), observation.designs.end(), [&](const auto& fit) {
+        if (fit.hull > ShipHullType::SurveyProbe || fit.placements.empty()) return false;
+        ShipDesign design{.owner = observation.owner, .name = "Observed fitting", .hull = fit.hull, .placements = fit.placements};
+        for (const auto& entry : fit.placements) design.components.push_back(entry.component);
+        return ship_design_valid(design);
+    });
+}
+
+void scan_fleet_fittings(GameState& state, const Fleet& observer, std::uint64_t turn)
+{
+    if (state.mediumObserver || observer.waypointScanTurn != turn || !fleet_active_sensors(observer, turn))
+        return;
+    const auto stacks = fleet_ship_stacks(observer);
+    const bool fitted = std::any_of(stacks.begin(), stacks.end(), [&](const auto& stack) {
+        const auto* design = find_ship_design(state, stack.design);
+        return design && std::find(design->components.begin(), design->components.end(),
+            ShipComponentType::ShipFittingScanner) != design->components.end();
+    });
+    if (!fitted) return;
+    auto player = std::find_if(state.players.begin(), state.players.end(),
+        [&](const auto& candidate) { return candidate.id == observer.owner; });
+    if (player == state.players.end()) return;
+
+    const auto jam = sensor_interference(state, observer, turn);
+    const auto local = (1 - jam) * medium_active_sensor_factor(state, observer.position);
+    const auto tachyon = fleet_tachyon_fraction(state, observer);
+    const auto carrier = held_report_source(state, observer.owner, observer.position, turn, observer.id);
+    std::optional<std::uint64_t> due;
+    for (const auto& target : state.fleets) {
+        if (!target.owner || target.owner == observer.owner) continue;
+        const auto distance = distance_between(observer.position, target.position);
+        if (distance > kShipFittingScanRangeLy) continue;
+        const auto reach = kShipFittingScanRangeLy * local
+            * medium_active_path_factor(state, observer.position, target.position);
+        FleetFittingObservation fitting{target.id, target.owner, turn, {}};
+        for (const auto& stack : fleet_ship_stacks(target)) {
+            const auto* design = find_ship_design(state, stack.design);
+            if (!design || distance > reach * (1 - ship_design_cloak_fraction(*design) * (1 - tachyon)) + 1e-6)
+                continue;
+            auto placements = design->placements.empty()
+                ? autoplace_ship_components(design->hull, design->components) : design->placements;
+            std::sort(placements.begin(), placements.end(), [](const auto& a, const auto& b) { return a.slot < b.slot; });
+            fitting.designs.push_back({design->hull, std::move(placements)});
+        }
+        if (fitting.designs.empty()) continue;
+
+        // All readings from this pulse leave the same location on one route.
+        if (!due) due = dispatch_report_delivery_turn(state, observer.owner, observer.position, turn, observer.id);
+        // A readable fitting is a confirmed hull even when ordinary
+        // classification is degraded. Cargo and exact ship count stay private.
+        ReconContact reading{.fleet = target.id, .owner = target.owner, .position = target.position,
+            .quality = ContactQuality::Confirmed, .observedTurn = turn, .lastSeenTurn = turn,
+            .deliveryTurn = *due, .sourceFleet = observer.id, .jammed = jam > 0, .transmissionFleet = carrier};
+        const auto star = std::find_if(state.stars.begin(), state.stars.end(),
+            [&](const auto& candidate) { return same_position(candidate.position, target.position); });
+        if (star != state.stars.end()) reading.star = star->id;
+        const double mass = fleet_gross_mass(state, target);
+        reading.massMinimum = std::floor(mass * 0.75 / 10) * 10;
+        reading.massMaximum = std::ceil(mass * 1.25 / 10) * 10;
+        stage(*player, reading, std::nullopt);
+
+        PendingPlayerReport report;
+        report.kind = PlayerReportKind::FleetFittingScanned;
+        report.observedTurn = turn;
+        report.deliveryTurn = *due;
+        report.star = reading.star;
+        report.fleet = target.id;
+        report.position = observer.position;
+        report.contactPosition = reading.position;
+        report.contactOwner = target.owner;
+        report.quantity = static_cast<std::uint32_t>(fitting.designs.size());
+        report.transmissionFleet = carrier;
+        report.fitting = std::move(fitting);
+        player->pendingPlayerReports.push_back(std::move(report));
+    }
 }
 
 void capture_waypoint_contacts(const GameState& state, const Fleet& fleet, std::uint64_t turn,

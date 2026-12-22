@@ -329,6 +329,7 @@ private:
     [[nodiscard]] QString selectedPlanetPanelSummary() const;
     [[nodiscard]] QString selectedFleetPanelSummary() const;
     [[nodiscard]] QString selectedFleetContactSummary() const;
+    [[nodiscard]] const FleetFittingObservation* selectedFleetFitting() const;
     void refreshFleetCompositionTable();
     [[nodiscard]] QString fleetLocationName(Position position) const;
     void refreshFleetSummary();

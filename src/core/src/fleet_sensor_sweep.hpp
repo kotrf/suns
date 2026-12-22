@@ -17,6 +17,7 @@ struct FleetSensorSweep {
     std::optional<double> scannerRange; // The Bat Scanner has a range of zero.
     double penetratingRange{}, geologicalRange{};
     bool anomalyDetector{};
+    double interferenceFactor{1.0};
 };
 
 // Observations are frozen before later actions can change physical knowledge.

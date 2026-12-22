@@ -2,6 +2,7 @@
 #include "suns/campaign.hpp"
 #include "suns/communications.hpp"
 #include "suns/player_knowledge.hpp"
+#include "suns/reconnaissance.hpp"
 #include "suns/turn_processor.hpp"
 
 #include <algorithm>
@@ -150,6 +151,54 @@ void stealth_jamming_and_signals()
         return i.type == StrategicObjectKind::Emission && i.position.x == 90;
     }));
     assert(!submit_electronics_command(s,1,1,{EmissionMode::Standard,0,true})); // no jammer aboard
+}
+
+void countermeasure_array_protects_reception_and_flight_sweeps()
+{
+    auto state = arena();
+    state.stars = {{1, "Headquarters", {-180, 0}}, {2, "Survey site", {0, 37}}};
+    state.planets = {{.id = 1, .star = 1, .owner = 1, .population = 10'000, .homeworld = true},
+                     {.id = 2, .star = 2}};
+    state.shipDesigns.push_back({20, 2, "Jammer", ShipHullType::Destroyer, {C::FuelMizer, C::AreaJammer}});
+    state.fleets.push_back({.id = 2, .owner = 2, .design = 20, .position = {35, 0}});
+    state.nextShipDesignId = 21;
+    state.nextFleetId = 3;
+    const auto turn = state.turn + 1;
+    const auto& receiver = state.fleets.front();
+    assert(strategic_sensor_range(state, receiver, turn) == 30);
+    assert(!detector_detects_fleet(state, receiver, state.fleets.back(), turn));
+    const auto radio = communication_route(state, 1, receiver.position, turn);
+    assert(radio.channel == SignalChannel::Slow);
+    observe_fleet_sensor_sweep(state, receiver, {-5, 0}, {5, 0}, turn);
+    const auto surveyed = [&] {
+        return std::any_of(state.players.front().pendingSurveyReports.begin(),
+            state.players.front().pendingSurveyReports.end(), [](const auto& report) { return report.star == 2; });
+    };
+    assert(!surveyed());
+    state.shipDesigns.front().components.push_back(C::CountermeasureArray);
+    assert(strategic_sensor_range(state, receiver, turn) == 40);
+    assert(detector_detects_fleet(state, receiver, state.fleets.back(), turn));
+    observe_fleet_sensor_sweep(state, receiver, {-5, 0}, {5, 0}, turn);
+    assert(surveyed());
+
+    auto withoutArray = state.shipDesigns.front();
+    withoutArray.id = 11;
+    withoutArray.components.pop_back();
+    state.shipDesigns.push_back(withoutArray);
+    auto& protectingFleet = state.fleets.front();
+    protectingFleet.ships = {{10, 1}, {11, 8}};
+    assert(sensor_interference(state, protectingFleet, turn) == 0.20);
+    state.shipDesigns.front().components.push_back(C::CountermeasureArray);
+    assert(sensor_interference(state, protectingFleet, turn) == 0.20);
+    const auto protectedRadio = communication_route(state, 1, receiver.position, turn);
+    assert(protectedRadio.channel == radio.channel && protectedRadio.receiverDelay == radio.receiverDelay
+        && protectedRadio.propagationTurns == radio.propagationTurns);
+    observe_reconnaissance(state, turn);
+    const auto& statuses = state.players.front().pendingSensorStatus;
+    const auto found = std::find_if(statuses.begin(), statuses.end(), [](const auto& status) { return status.fleet == 1; });
+    assert(found != statuses.end() && found->interferencePercent == 20 && found->fastLinkJammed);
+    protectingFleet.damagePercent = 100;
+    assert(sensor_interference(state, protectingFleet, turn) == 0.40);
 }
 
 void silence_keeps_command_reception_and_resumes_transmissions()
@@ -353,6 +402,7 @@ void work_program_validation_is_atomic_and_knowledge_based()
 
 int main()
 {
+    countermeasure_array_protects_reception_and_flight_sweeps();
     waypoint_work_starts_autonomously_and_persists();
     all_waypoint_work_uses_ordinary_task_rules();
     work_program_validation_is_atomic_and_knowledge_based();

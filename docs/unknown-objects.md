@@ -52,6 +52,20 @@ on one in nine. Both obey the ordinary placement clearance. Existing campaigns
 keep their generated landmarks. On maps and in the expedition journal, their
 names and properties become available after the classified report is received.
 
+A **Subspace echo** is a temporary field-research target. In a galaxy with at
+least 64 stars, an independent seeded schedule attempts to place one every
+48 years, first in year 12–27. An echo lasts 12 years. Classification reports
+its position and first absent year. A coarse detection still gives only the
+usual uncertain area. The journal keeps expired observations and removes
+their markers from the live map.
+
+Study rewards 48 Electronics RP once per empire and follows ordinary
+communications. A study completed before dissipation can still arrive later.
+An echo has no physical specimen. Route planning and computer expeditions
+use the reported deadline. The host checks that the target still exists when
+Field research runs. Old campaigns participate at the next scheduled year.
+Save v142 adds the deadline only for this new object type.
+
 Active fleet scanners and built colony radars can detect objects within their
 ordinary, interference-adjusted sensor range. Orbit-only scanners have a 1 ly local
 investigation envelope. Passive/silent scanners do not actively survey objects.

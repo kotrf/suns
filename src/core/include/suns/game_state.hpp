@@ -21,7 +21,7 @@ using WormholeEndpointId = std::uint32_t;
 using UnknownObjectId = std::uint32_t;
 
 enum class UnknownObjectKind : std::uint8_t {
-    AncientProbe, CompactRemnant, DriftingDerelict, RoguePlanetoid, IonVortex, RogueComet
+    AncientProbe, CompactRemnant, DriftingDerelict, RoguePlanetoid, IonVortex, RogueComet, SubspaceEcho
 };
 enum class ObjectKnowledgeLevel : std::uint8_t { Detected, Classified, Studied };
 
@@ -408,9 +408,11 @@ enum class ShipComponentType {
     ExpeditionStargate,
     AreaJammer,
     DecoyTransmitter,
+    ShipFittingScanner,
+    CountermeasureArray,
 };
 
-inline constexpr auto kLastShipComponent = ShipComponentType::DecoyTransmitter;
+inline constexpr auto kLastShipComponent = ShipComponentType::CountermeasureArray;
 
 enum class ShipComponentKind {
     Engine,
@@ -625,6 +627,7 @@ struct UnknownObject {
     UnknownObjectKind kind{UnknownObjectKind::AncientProbe};
     bool sampleRecovered{}; // Host-only finite physical stock, including lost/consumed samples.
     Position velocity; // ly/year; static landmarks retain zero velocity.
+    std::uint64_t expiresTurn{}; // First year a transient phenomenon is absent.
 };
 
 struct ScienceSample {
@@ -642,6 +645,7 @@ struct ObjectObservation {
     std::optional<UnknownObjectKind> kind;
     std::uint64_t observedTurn{}, receivedTurn{};
     std::optional<Position> velocity; // Classified, dated course; anonymous contacts expose none.
+    std::uint64_t expiresTurn{}; // A deadline disclosed by classification, never inferred from hidden absence.
     bool operator==(const ObjectObservation&) const = default;
 };
 
@@ -975,6 +979,7 @@ enum class PlayerReportKind {
     MobileStargateTransitFailed,
     DecoyBroadcastStatus,
     RadioSilenceEnded,
+    FleetFittingScanned,
 };
 
 // A report is an immutable observation, independent of surviving objects and
@@ -1062,6 +1067,22 @@ struct ReconContact {
     FleetId transmissionFleet{};
 };
 
+struct ObservedShipFitting {
+    ShipHullType hull{ShipHullType::Scout};
+    std::vector<ShipComponentPlacement> placements;
+
+    bool operator==(const ObservedShipFitting&) const = default;
+};
+
+struct FleetFittingObservation {
+    FleetId fleet{};
+    PlayerId owner{};
+    std::uint64_t observedTurn{};
+    std::vector<ObservedShipFitting> designs;
+
+    bool operator==(const FleetFittingObservation&) const = default;
+};
+
 enum class SignalChannel : std::uint8_t { Fast, Slow };
 enum class SignalActivity : std::uint8_t { Unclassified, RadioTraffic, ActiveElectronics, Mixed };
 struct EmissionObservation {
@@ -1103,6 +1124,8 @@ struct PendingPlayerReport {
     std::uint32_t transportLine{}; // TransportLineDelivery only: frozen onboard attribution.
     std::uint64_t transportRevision{};
     FleetId transportDestinationFleet{}; // TransportLineDelivery to a stationary installation.
+    std::optional<std::int32_t> terraformingHabitability;
+    std::optional<FleetFittingObservation> fitting;
 };
 
 struct TechnologyState {
@@ -1494,6 +1517,7 @@ struct Player {
     std::vector<EnemyContact> observedEnemyFleets;
     std::vector<ReconContact> enemyContacts;
     std::vector<ReconContact> pendingEnemyContacts;
+    std::vector<FleetFittingObservation> fleetFittings;
     // Independent hull measurements of owned fleets; never refresh onboard
     // telemetry or imply that the target's radio is accepting commands.
     std::vector<ReconContact> friendlyFleetContacts, pendingFriendlyFleetContacts;
