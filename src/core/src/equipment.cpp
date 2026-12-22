@@ -2,6 +2,7 @@
 #include "suns/hulls.hpp"
 #include "suns/native_orbital.hpp"
 #include "suns/strategic_operations.hpp"
+#include "suns/reconnaissance.hpp"
 
 #include <algorithm>
 #include <sstream>
@@ -101,6 +102,8 @@ std::span<const EquipmentTechnology> equipment_technologies()
         make_equipment(C::ExpeditionWorkshop, "Expedition Workshop", K::Mechanical, 200, 300, {100, 60, 50}, {6, 0, 12, 0, 0, 0}, A::Any, false, false, false, {}),
         make_equipment(C::ExpeditionStargate, "Expedition Stargate", K::Mechanical, 350, 450, {150, 60, 180}, {18, 0, 16, 18, 0, 0}, A::Any, false, false, false, {}),
         make_equipment(C::AreaJammer, "Area Jammer", K::Electrical, 45, 95, {12, 8, 32}, {10, 0, 0, 14, 0, 0}, A::Any, false, false, false, {}),
+        make_equipment(C::ShipFittingScanner, "Ship Fitting Scanner", K::Scanner, 15, 55,
+            {10, 4, 20}, {0, 0, 0, 10, 0, 0}, A::Any, false, false, false, {.sensorRange = 50}),
         make_equipment(C::DecoyTransmitter, "Decoy Transmitter", K::Electrical, 25, 60, {8, 12, 24}, {8, 0, 0, 12, 0, 0}, A::Any, false, false, false, {}),
         make_equipment(C::StarsCargoPod, "Cargo Pod", K::Mechanical, 5, 10, {5, 0, 2}, {0, 0, 3, 0, 0, 0}, A::Any, false, false, false, {.cargoCapacity = 50}),
         make_equipment(C::SuperCargoPod, "Super Cargo Pod", K::Mechanical, 7, 15, {8, 0, 2}, {3, 0, 9, 0, 0, 0}, A::Any, false, false, false, {.cargoCapacity = 100}),
@@ -290,6 +293,9 @@ std::string equipment_effect_description(const EquipmentTechnology& entry)
         out << "External jamming field of " << kAreaJammerRangeLy << " ly. Reduces hostile detection range by "
             << kAreaJammerSensorReduction * 100 << "% and blocks fast radio at affected receivers and relays. "
             << "Ships emit in Standard mode and active scan windows. Fits ships and orbital stations.\n";
+    if (entry.component == ShipComponentType::ShipFittingScanner)
+        out << "Scan once can read the fitting of nearby foreign ships within " << kShipFittingScanRangeLy
+            << " ly before interference and cloaking. The dated result follows the fleet's report schedule.\n";
     if (entry.component == ShipComponentType::DecoyTransmitter)
         out << "Fits a Survey Probe. Broadcast Decoy expends the probe at the final waypoint and creates one false signal area "
             << "visible to receivers within " << kDecoyPulseRangeLy << " ly and their own reception range. Tachyon detectors can reject it.\n";

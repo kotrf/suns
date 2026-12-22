@@ -215,6 +215,11 @@ QString event_subject(const GameState& state, const GameEvent& event)
     case GameEventKind::FleetStalledForFuel: subject = QString("%1 stalled: insufficient fuel").arg(fleetName); break;
     case GameEventKind::ProductionCompleted:
         subject = QString("%1 completed on %2").arg(production_item_name(state, event), planetName);
+        if (event.terraformingHabitability)
+            subject += QString(" — Habitability %1%").arg(*event.terraformingHabitability);
+        break;
+    case GameEventKind::FleetFittingScanned:
+        subject = QString("Fitting scan received for contact %1").arg(event.fleet);
         break;
     case GameEventKind::ColonyFounded: subject = QString("New colony on %1").arg(planetName); break;
     case GameEventKind::ProductionWaitingForMinerals:
@@ -338,6 +343,7 @@ bool matches_type(const GameEvent& event, MessageTypeFilter filter)
             || event.kind == GameEventKind::FleetTargetLost
             || event.kind == GameEventKind::FleetsMerged
             || event.kind == GameEventKind::RadioSilenceEnded
+            || event.kind == GameEventKind::FleetFittingScanned
             || event.kind == GameEventKind::FleetMobilityRestored
             || event.kind == GameEventKind::WormholeEntered
             || event.kind == GameEventKind::WormholeEmerged
@@ -777,6 +783,12 @@ QString event_text(const GameState& state, const GameEvent& event)
                    .arg(static_cast<qulonglong>(event.turn))
                    .arg(event.quantity)
                    .arg(fleetName);
+    } else if (event.kind == GameEventKind::FleetFittingScanned) {
+        text = QString("Contact %1 • %2 fitted design(s) observed in year %3. Select the contact and choose View fitting.")
+            .arg(event.fleet).arg(event.quantity).arg(qulonglong(event.observedTurn));
+    } else if (event.kind == GameEventKind::ProductionCompleted && event.terraformingHabitability) {
+        text = QString("%1 — Habitability after terraforming: %2% in year %3.")
+            .arg(event_planet_name(state, event)).arg(*event.terraformingHabitability).arg(qulonglong(event.observedTurn));
     } else if (event.kind == GameEventKind::ProductionCompleted) {
         const auto planetName = planet
             ? QString::fromStdString(planet->name)

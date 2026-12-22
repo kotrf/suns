@@ -211,6 +211,27 @@ static void hiddenReportExpires()
     window.findChild<QPushButton*>("restoreHiddenTurnMessages")->click();
 }
 
+static void terraformingMessageUsesCompletionYear()
+{
+    using namespace suns;
+    MainWindow window;
+    window.installTurnMessages();
+    auto* list = window.findChild<QListWidget*>("turnMessagesList");
+    auto* body = window.findChild<QTextBrowser*>("turnMessageBody");
+    const auto year = window.session()->state().turn;
+    GameEvent report{.id = 1, .turn = year, .observedTurn = year, .recipient = 1,
+        .kind = GameEventKind::ProductionCompleted, .star = 1, .planet = 1,
+        .productionKind = ProductionKind::Terraforming, .terraformingHabitability = -8};
+    MainWindowTestAccess::deliverReports(window, {report});
+    assert(list->currentItem()->text().contains("Habitability -8%"));
+    assert(body->toPlainText().contains(QString("-8% in year %1").arg(qulonglong(year))));
+    report.id = 2;
+    report.terraformingHabitability.reset();
+    MainWindowTestAccess::deliverReports(window, {report});
+    list->setCurrentRow(0);
+    assert(!body->toPlainText().contains('%'));
+}
+
 static void reportHistory()
 {
     using namespace suns;
@@ -283,6 +304,7 @@ int main(int argc, char** argv)
     QTemporaryDir settingsDir;
     assert(settingsDir.isValid());
     QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, settingsDir.path());
+    terraformingMessageUsesCompletionYear();
     reportHistory();
     quietReportYear();
     hiddenReportExpires();

@@ -179,16 +179,21 @@ bool collect_field_science_once(GameState& state,Fleet& fleet,std::uint64_t key,
 double minefield_radius(const Minefield& field) { return std::sqrt(std::max(0.0, field.mines)); }
 std::uint8_t minefield_safe_warp(std::uint8_t kind) { return kind == 1 ? 6 : kind == 2 ? 5 : 4; }
 
+double ship_design_cloak_fraction(const ShipDesign& design)
+{
+    double remaining = 1;
+    for (const auto component : design.components)
+        remaining *= 1 - std::clamp(detail::component_ratings(component).cloakPercent / 100, 0.0, 1.0);
+    return std::min(0.95, 1 - remaining);
+}
+
 double fleet_cloak_fraction(const GameState& state, const Fleet& fleet)
 {
     // The most visible stack reveals the group. Identical ships do not multiply cloak strength.
     double cloak = 0.95;
     for (const auto& stack : fleet_ship_stacks(fleet)) {
-        double remaining = 1;
-        if (const auto* design = find_ship_design(state, stack.design))
-            for (auto component : design->components)
-                remaining *= 1 - std::clamp(component_spec(component).cloakPercent/100, 0.0, 1.0);
-        cloak = std::min(cloak, 1 - remaining);
+        const auto* design = find_ship_design(state, stack.design);
+        cloak = std::min(cloak, design ? ship_design_cloak_fraction(*design) : 0.0);
     }
     return cloak;
 }

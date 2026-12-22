@@ -1,9 +1,11 @@
 #include "suns/campaign.hpp"
 #include "suns/production.hpp"
+#include "suns/player_knowledge.hpp"
 #include "suns/terraforming.hpp"
 
 #include <algorithm>
 #include <cassert>
+#include <set>
 
 using namespace suns;
 
@@ -69,6 +71,49 @@ void production_changes_environment_before_population_growth()
     assert(partial.planets.front().environment.temperature == 24);
     assert(partial.planets.front().productionQueue.front().remainingCost == 1);
     assert(partial.planets.front().population < before.population);
+}
+
+void completion_reports_keep_each_steps_habitability()
+{
+    auto state = fixture();
+    unlock(state, 1, 1);
+    auto& world = state.planets.front();
+    world.industry = 100;
+    state.stars.front().position = {900, 0};
+    world.homeworld = false;
+    state.planets.back().owner = 1;
+    state.planets.back().homeworld = true;
+    state.planets.back().population = 100'000;
+    state.planets.back().radar = PlanetaryRadarLevel::Full;
+    state.stars.back().position = {0, 0};
+    const auto year = state.turn + 1;
+    const auto colony = world.id;
+    auto expected = world;
+    std::vector<std::int32_t> stages;
+    for (int index = 0; index < 3; ++index) {
+        assert(terraform_planet(state, expected));
+        stages.push_back(current_planet_habitability(state, expected, year));
+    }
+    auto turn = TurnProcessor{}.process_with_events(state,
+        {{1, {QueueProductionBatchOrder{colony, ProductionKind::Terraforming, 3}}}});
+    assert(std::none_of(turn.events.begin(), turn.events.end(), [](const auto& event) {
+        return event.terraformingHabitability.has_value();
+    }));
+    const auto& pending = turn.state.players.front().pendingPlayerReports;
+    assert(std::count_if(pending.begin(), pending.end(), [](const auto& report) {
+        return report.terraformingHabitability.has_value();
+    }) == 3);
+    turn.state.planets.front().environment = {50, 50, 20};
+    turn.state.turn += 100;
+    const auto events = deliver_due_player_reports(turn.state);
+    std::vector<std::int32_t> received;
+    std::set<std::uint64_t> ids;
+    for (const auto& event : events) if (event.terraformingHabitability) {
+        assert(event.observedTurn == year && event.turn > year && event.planet == colony);
+        received.push_back(*event.terraformingHabitability);
+        ids.insert(event.id);
+    }
+    assert(received == stages && ids.size() == stages.size());
 }
 
 void natural_limit_persists_and_multiple_hostile_axes_can_be_fixed()
@@ -228,6 +273,7 @@ void founding_a_colony_applies_an_explicit_snapshot()
 
 int main()
 {
+    completion_reports_keep_each_steps_habitability();
     technology_requires_two_fields_and_does_not_change_the_planet();
     production_changes_environment_before_population_growth();
     natural_limit_persists_and_multiple_hostile_axes_can_be_fixed();

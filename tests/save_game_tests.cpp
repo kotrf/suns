@@ -2906,6 +2906,79 @@ void remote_production_warning_state_stays_on_the_host()
     assert(resumed.state.planets[0].productionWaitingForShipyard);
 }
 
+void mini_six_evidence_and_fitting_orders_round_trip()
+{
+    SaveGameData host;
+    host.mode = SessionMode::Host;
+    host.campaignId = 300;
+    host.turnToken = 11;
+    host.state = make_demo_game();
+    auto& state = host.state;
+    state.players.push_back({2, "Foreign"});
+    state.turn = 6;
+    host.playerTokens = {{1, host.turnToken}, {2, 12}};
+    host.pendingOrders.player = 1;
+    const FleetFittingObservation fitting{22, 2, 4, {{ShipHullType::Scout,
+        autoplace_ship_components(ShipHullType::Scout, {ShipComponentType::FuelMizer, ShipComponentType::ShipFittingScanner})}}};
+    auto& own = state.players.front();
+    own.fleetFittings = {fitting};
+    PendingPlayerReport pending;
+    pending.kind = PlayerReportKind::FleetFittingScanned;
+    pending.observedTurn = 6;
+    pending.deliveryTurn = 9;
+    pending.fleet = 22;
+    pending.contactOwner = 2;
+    pending.quantity = 1;
+    pending.fitting = fitting;
+    pending.fitting->observedTurn = pending.observedTurn;
+    pending.fitting->designs[0].placements = autoplace_ship_components(ShipHullType::Scout, {ShipComponentType::FuelMizer});
+    own.pendingPlayerReports.push_back(pending);
+    queue_player_report(state, 1, PlayerReportKind::ProductionCompleted, state.stars.front().position,
+        6, state.stars.front().id, state.planets.front().id, 0, 0, ProductionKind::Terraforming, 1);
+    own.pendingPlayerReports.back().terraformingHabitability = -5;
+    host.strategicMessages = {{.id = 17, .turn = 5, .observedTurn = 4, .recipient = 1,
+        .kind = GameEventKind::ProductionCompleted, .star = 1, .planet = 1,
+        .productionKind = ProductionKind::Terraforming, .terraformingHabitability = 15},
+        {.id = 18, .turn = 4, .observedTurn = 4, .recipient = 1, .kind = GameEventKind::ProductionCompleted,
+            .star = 1, .planet = 1, .productionKind = ProductionKind::Terraforming}};
+    const auto roundTrip = [](const SaveGameData& input) {
+        SaveGameData loaded;
+        QBuffer bytes;
+        QString error;
+        assert(bytes.open(QIODevice::ReadWrite));
+        assert(write_save_game(bytes, input, error) && bytes.seek(0));
+        assert(read_save_game(bytes, loaded, error));
+        return loaded;
+    };
+    const auto restarted = roundTrip(host);
+    assert(restarted.state.players.front().fleetFittings == own.fleetFittings);
+    assert(restarted.state.players.front().pendingPlayerReports[0].fitting == pending.fitting);
+    assert(restarted.state.players.front().pendingPlayerReports[1].terraformingHabitability == -5);
+    const auto client = roundTrip(make_player_turn(host, 1));
+    assert(client.state.players.front().fleetFittings == own.fleetFittings);
+    assert(client.state.players.front().pendingPlayerReports.empty());
+    assert(client.strategicMessages.front().terraformingHabitability == 15);
+    assert(!client.strategicMessages.back().terraformingHabitability);
+    const auto foreign = roundTrip(make_player_turn(host, 2));
+    assert(foreign.state.players.front().fleetFittings.empty() && foreign.strategicMessages.empty());
+
+    const CreateShipDesignOrder fit{.name = "Close survey", .hull = ShipHullType::Scout,
+        .components = {ShipComponentType::FuelMizer, ShipComponentType::ShipFittingScanner},
+        .placements = fitting.designs.front().placements};
+    for (const bool draft : {false, true}) {
+        TurnOrderFileData packet{host.campaignId, state.turn, host.turnToken, {1, {fit}}, {"Design close survey"},
+            draft ? std::optional<std::uint32_t>{2} : std::nullopt};
+        QBuffer bytes;
+        QString error;
+        assert(bytes.open(QIODevice::ReadWrite) && write_turn_orders(bytes, packet, error) && bytes.seek(0));
+        TurnOrderFileData read;
+        assert(read_turn_orders(bytes, read, error));
+        assert(read.networkOrdersRevision == packet.networkOrdersRevision);
+        const auto& design = std::get<CreateShipDesignOrder>(read.orders.orders.front());
+        assert(design.components == fit.components && design.placements == fit.placements);
+    }
+}
+
 void long_campaign_archive_round_trips_and_failed_replacement_keeps_the_save()
 {
     QTemporaryDir directory;
@@ -2956,6 +3029,7 @@ void long_campaign_archive_round_trips_and_failed_replacement_keeps_the_save()
 
 int main()
 {
+    mini_six_evidence_and_fitting_orders_round_trip();
     remote_production_warning_state_stays_on_the_host();
     long_campaign_archive_round_trips_and_failed_replacement_keeps_the_save();
     scheduled_gate_routes_round_trip_pending_packets_and_private_evidence();
