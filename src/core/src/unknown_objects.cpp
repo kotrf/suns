@@ -7,6 +7,7 @@
 #include "suns/interstellar_medium.hpp"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <random>
 #include <tuple>
 
@@ -20,6 +21,7 @@ const char* unknown_object_name(UnknownObjectKind kind)
     case UnknownObjectKind::RoguePlanetoid:return "Rogue planetoid";
     case UnknownObjectKind::IonVortex:return "Ion vortex";
     case UnknownObjectKind::RogueComet:return "Rogue comet";
+    case UnknownObjectKind::SubspaceEcho: return "Subspace echo";
     }
     return "Unknown object";
 }
@@ -29,14 +31,21 @@ ResearchField unknown_object_research_field(UnknownObjectKind kind)
 { return kind==UnknownObjectKind::RoguePlanetoid ? ResearchField::Biology
     :kind==UnknownObjectKind::DriftingDerelict ? ResearchField::Construction
     :kind==UnknownObjectKind::RogueComet ? ResearchField::Propulsion
-    :kind==UnknownObjectKind::AncientProbe ? ResearchField::Electronics : ResearchField::Energy; }
+    :kind==UnknownObjectKind::AncientProbe || kind==UnknownObjectKind::SubspaceEcho ? ResearchField::Electronics : ResearchField::Energy; }
 std::uint32_t unknown_object_research_points(UnknownObjectKind kind)
-{ return kind==UnknownObjectKind::AncientProbe ? 24 : kind==UnknownObjectKind::RogueComet ? 40 : 32; }
+{
+    if (kind == UnknownObjectKind::SubspaceEcho) return 48;
+    return kind == UnknownObjectKind::AncientProbe ? 24 : kind == UnknownObjectKind::RogueComet ? 40 : 32;
+}
 double object_study_radius(const GameState& s,const Fleet& fleet)
 { return fleet_has_scanner(s,fleet) ? std::min(20.0,std::max(1.0,fleet_sensor_range(s,fleet))) : 0; }
 bool object_observation_valid(const ObjectObservation& x)
 {
     const bool moving=x.kind && unknown_object_is_moving(*x.kind);
+    const bool transient = x.kind && unknown_object_is_transient(*x.kind);
+    if (transient != bool(x.expiresTurn)
+        || (transient && (x.expiresTurn <= x.observedTurn || x.expiresTurn - x.observedTurn > kSubspaceEchoLifetime)))
+        return false;
     if(x.velocity && (!moving
         || !std::isfinite(x.velocity->x) || !std::isfinite(x.velocity->y)
         || std::hypot(x.velocity->x,x.velocity->y)<=0 || std::hypot(x.velocity->x,x.velocity->y)>2))return false;
@@ -45,14 +54,16 @@ bool object_observation_valid(const ObjectObservation& x)
         && std::isfinite(x.uncertainty) && x.uncertainty>=0 && x.uncertainty<=15
         && x.observedTurn && (!x.receivedTurn || x.receivedTurn>=x.observedTurn)
         && (x.level==ObjectKnowledgeLevel::Detected ? !x.kind && !x.velocity && x.uncertainty==15
-            : x.kind && *x.kind<=UnknownObjectKind::RogueComet
+            : x.kind && *x.kind<=UnknownObjectKind::SubspaceEcho
                 && (moving
                     ? (x.uncertainty==0 && x.velocity) || (x.uncertainty==15 && !x.velocity)
                     : x.uncertainty==0 && !x.velocity));
 }
 bool unknown_object_valid(const UnknownObject& x)
 {
-    if(!x.id || x.id>0x7fffffffU || x.kind>UnknownObjectKind::RogueComet
+    if(!x.id || x.id>0x7fffffffU || x.kind>UnknownObjectKind::SubspaceEcho
+        || unknown_object_is_transient(x.kind) != bool(x.expiresTurn)
+        || (x.expiresTurn && x.sampleRecovered)
         || !std::isfinite(x.position.x) || !std::isfinite(x.position.y)
         || !std::isfinite(x.velocity.x) || !std::isfinite(x.velocity.y))return false;
     const auto speed=std::hypot(x.velocity.x,x.velocity.y);
@@ -120,8 +131,44 @@ void generate_unknown_objects(GameState& s,bool includeMoving)
 }
 void advance_unknown_objects(GameState& s)
 {
-    for(auto& object:s.unknownObjects)if(unknown_object_is_moving(object.kind)) {
-        object.position.x+=object.velocity.x;object.position.y+=object.velocity.y;
+    if (s.mediumObserver) return;
+    const auto year = s.turn + 1;
+    std::erase_if(s.unknownObjects, [year](const auto& object) {
+        return object.expiresTurn && object.expiresTurn <= year;
+    });
+    for (auto& object : s.unknownObjects) if (unknown_object_is_moving(object.kind)) {
+        object.position.x += object.velocity.x;
+        object.position.y += object.velocity.y;
+    }
+
+    // A separate deterministic stream varies occurrence and location without
+    // consuming the generators for permanent landmarks or wormholes.
+    constexpr std::uint64_t interval = 48;
+    const std::uint64_t firstYear = 12 + s.galaxySeed % 16;
+    if (s.stars.size() < 64 || year < firstYear || (year - firstYear) % interval != 0
+        || year > std::numeric_limits<std::uint64_t>::max() - kSubspaceEchoLifetime
+        || s.nextUnknownObjectId >= 0x7fffffffU
+        || std::any_of(s.unknownObjects.begin(), s.unknownObjects.end(),
+            [](const auto& object) { return unknown_object_is_transient(object.kind); })) return;
+
+    std::mt19937_64 rng(s.galaxySeed ^ (year * 0x9e3779b97f4a7c15ULL) ^ 0x5355425350414345ULL);
+    for (int attempt = 0; attempt < 128; ++attempt) {
+        const auto& anchor = s.stars[rng() % s.stars.size()];
+        const double angle = double(rng() % 360) * 0.017453292519943295;
+        const double distance = double(25 + rng() % 41);
+        const Position position{anchor.position.x + distance * std::cos(angle),
+                                anchor.position.y + distance * std::sin(angle)};
+        if (std::abs(position.x) > s.wormholeRules.width / 2
+            || std::abs(position.y) > s.wormholeRules.height / 2
+            || std::any_of(s.stars.begin(), s.stars.end(), [&](const auto& star) {
+                return distance_between(position, star.position) < 15;
+            })
+            || std::any_of(s.unknownObjects.begin(), s.unknownObjects.end(), [&](const auto& object) {
+                return distance_between(position, object.position) < 35;
+            })) continue;
+        s.unknownObjects.push_back({.id = s.nextUnknownObjectId++, .position = position,
+            .kind = UnknownObjectKind::SubspaceEcho, .expiresTurn = year + kSubspaceEchoLifetime});
+        break;
     }
 }
 namespace {
@@ -135,6 +182,7 @@ ObjectObservation observation(const UnknownObject& object,ObjectKnowledgeLevel l
         result.uncertainty=15;
     } else {
         result.kind=object.kind;
+        result.expiresTurn = object.expiresTurn;
         if(unknown_object_is_moving(object.kind))result.velocity=object.velocity;
     }
     return result;
@@ -151,6 +199,7 @@ void observe_unknown_objects(GameState& s, std::uint64_t turn, FleetId onlyFleet
             if(const auto* star=find_star(s,p.star)) receivers.push_back({star->position,
                 planetary_radar_range(p.radar)*(1-sensor_interference(s,player.id,star->position,turn))*medium_active_sensor_factor(s,star->position),0,p.id});
         for(const auto& object:s.unknownObjects) {
+            if (object.expiresTurn && object.expiresTurn <= turn) continue;
             const Receiver* best=nullptr; ObjectKnowledgeLevel level=ObjectKnowledgeLevel::Detected;
             std::uint64_t delivery=kAwaitingTransmission;
             for(const auto& r:receivers) {
@@ -179,7 +228,8 @@ void research_unknown_objects(GameState& s,Fleet& fleet,std::uint64_t turn)
 {
     if(fleet.task!=FleetTask::FieldResearch || fleet.destination || !fleet_has_scanner(s,fleet) || !fleet_active_sensors(fleet,turn)) return;
     const auto range=std::min(object_study_radius(s,fleet),std::max(1.0,strategic_sensor_range(s,fleet,turn)));
-    for(const auto& object:s.unknownObjects) if(distance_between(fleet.position,object.position)<=range+1e-6) {
+    for(const auto& object:s.unknownObjects) if((!object.expiresTurn || turn < object.expiresTurn)
+        && distance_between(fleet.position,object.position)<=range+1e-6) {
         if(!collect_field_science_once(s,fleet,(5ULL<<32)|object.id,object.position,0,
             unknown_object_research_field(object.kind),unknown_object_research_points(object.kind),turn)) continue;
         const auto player=std::find_if(s.players.begin(),s.players.end(),[&](const auto& p){return p.id==fleet.owner;});

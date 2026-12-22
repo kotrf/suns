@@ -29,13 +29,15 @@ std::uint32_t science_sample_research_points(UnknownObjectKind kind)
 bool sample_observation_received(const GameState& state, PlayerId owner, UnknownObjectId source)
 {
     const auto* x = known_unknown_object(state, owner, source);
-    return x && x->level == ObjectKnowledgeLevel::Studied && x->receivedTurn <= state.turn;
+    return x && object_observation_has_specimen(*x) && x->level == ObjectKnowledgeLevel::Studied
+        && x->receivedTurn <= state.turn;
 }
 UnknownObjectId science_recovery_target(const GameState& state,PlayerId owner,Position point)
 {
     const auto* player=find_player(state,owner);if(!player)return 0;
     UnknownObjectId target=0;
-    for(const auto& x:player->objectKnowledge)if(x.level==ObjectKnowledgeLevel::Studied && x.receivedTurn<=state.turn
+    for(const auto& x:player->objectKnowledge)if(object_observation_has_specimen(x)
+        && x.level==ObjectKnowledgeLevel::Studied && x.receivedTurn<=state.turn
         && (same_position(x.position,point) || object_course_contains(x,point))) {
         if(target)return 0; // Ambiguous coordinates cannot authorize pursuit.
         target=x.id;

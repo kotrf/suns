@@ -547,6 +547,13 @@ void plan_expansion(const PlayerView& view, ComputerTurnPlan& plan, std::string&
         if (existing != goals.end() && existing->kind >= ComputerFleetGoalKind::ExoticMining) continue;
         if(existing!=goals.end() && existing->kind==ComputerFleetGoalKind::InvestigateObject) {
             const auto* object=known_unknown_object(state,view.player,existing->target);
+            if (object && object_observation_expired(*object, state.turn) && !fleet.telemetry.destination
+                && fleet.telemetry.observedTurn > existing->issuedTurn) {
+                if (fleet.telemetry.task == FleetTask::FieldResearch)
+                    plan.orders.orders.push_back(SetFleetTaskOrder{fleet.id, FleetTask::None});
+                goals.erase(existing);
+                continue;
+            }
             if (fleet.telemetry.observedTurn > existing->issuedTurn && !fleet.telemetry.destination
                 && (fleet.telemetry.task == FleetTask::RecoverSample || fleet.telemetry.task == FleetTask::None)) {
                 if (!fleet.scienceSamples.empty()) {
@@ -572,6 +579,11 @@ void plan_expansion(const PlayerView& view, ComputerTurnPlan& plan, std::string&
             }
             if(object && object->kind && object->level==ObjectKnowledgeLevel::Studied && !fleet.telemetry.destination
                 && fleet.telemetry.task==FleetTask::FieldResearch && fleet.telemetry.observedTurn>existing->issuedTurn) {
+                if (!object_observation_has_specimen(*object)) {
+                    plan.orders.orders.push_back(SetFleetTaskOrder{fleet.id, FleetTask::None});
+                    goals.erase(existing);
+                    continue;
+                }
                 auto loaded = fleet; loaded.scienceSamples.push_back({object->id, object->kind.value(), false});
                 const auto point=object_approach_position(*object,state.turn+communication_delay_turns(state,view.player,fleet.telemetry.position),
                     fleet.position,fleet.warp);
@@ -764,13 +776,20 @@ void plan_expansion(const PlayerView& view, ComputerTurnPlan& plan, std::string&
         Position expeditionPoint;
         if(!colonizer && fleet_has_scanner(state,fleet) && fleet_active_sensors(fleet,state.turn) && depot) {
             const auto* player=find_player(state,view.player); const auto* depotStar=find_star(state,depot->star);
+            const auto delay = player->objectKnowledge.empty() ? 0
+                : communication_delay_turns(state, view.player, fleet.telemetry.position);
             for(const auto& object:player->objectKnowledge) {
-                if(object.level==ObjectKnowledgeLevel::Studied || object.uncertainty>object_study_radius(state,fleet)
+                if(object.level==ObjectKnowledgeLevel::Studied || object_observation_expired(object, state.turn)
+                    || object.uncertainty>object_study_radius(state,fleet)
                     || std::any_of(goals.begin(),goals.end(),[&](const auto& g) {
                     return g.kind==ComputerFleetGoalKind::InvestigateObject && g.target==object.id;
                 })) continue;
-                const auto point=object_approach_position(object,state.turn+communication_delay_turns(state,view.player,fleet.telemetry.position),fleet.position,fleet.warp);
+                const auto point = object_approach_position(object, state.turn + delay, fleet.position, fleet.warp);
                 const auto candidate=route_warp(state,fleet,{point,depotStar->position}); if(!candidate) continue;
+                if (object.expiresTurn) {
+                    const auto travel = std::max<std::uint64_t>(1, travel_turns(fleet.position, point, warp_distance(*candidate)));
+                    if (delay + travel >= object.expiresTurn - state.turn) continue;
+                }
                 const auto score=(distance_between(fleet.position,point)+distance_between(point,depotStar->position))/warp_distance(*candidate);
                 if(score<best || (expedition && score==best && object.id<expedition->id)) {
                     best=score; expedition=&object; expeditionPoint=point;warp=candidate;

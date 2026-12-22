@@ -86,7 +86,7 @@ void observe_planetary_aftermath(GameState& s, std::uint64_t turn, FleetId onlyF
         for(const auto& f:s.fleets) {
             if((onlyFleet && f.id != onlyFleet) || f.owner!=player.id || !same_position(f.position,star->position)
                 || !fleet_has_scanner(s,f) || !fleet_active_sensors(f,turn)
-                || sensor_interference(s,player.id,f.position,turn)>=0.5) continue;
+                || sensor_interference(s, f, turn)>=0.5) continue;
             const auto candidate=fleet_report_delivery_turn(s,player.id,f.position,turn,f.id);
             if(!best || std::tie(candidate,f.id)<std::tie(deliveryTurn,best->id)) { best=&f; deliveryTurn=candidate; }
         }

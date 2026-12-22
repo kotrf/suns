@@ -518,9 +518,12 @@ QString event_text(const GameState& state, const GameEvent& event)
             .arg(x.id).arg(x.kind?unknown_object_name(*x.kind):"Unclassified physical contact")
             .arg(object_knowledge_name(x.level)).arg(qulonglong(x.observedTurn)).arg(qulonglong(x.receivedTurn))
             .arg(x.position.x,0,'f',1).arg(x.position.y,0,'f',1).arg(x.uncertainty);
-        if(event.kind==GameEventKind::ScientificData) text+=QString("\nExpedition complete: %1 %2 research points delivered. Each empire can study this landmark once; it remains in the world.")
-            .arg(event.quantity).arg(QString::fromStdString(research_field_name(event.researchField)));
-        else text+="\nApproach and use Field research with active scanners within 20 ly (limited by sensor range). This is received evidence, not a view of current hidden objects.";
+        if (event.kind == GameEventKind::ScientificData)
+            text += QString("\nExpedition complete: %1 %2 research points delivered. Each empire can study this object once.")
+                .arg(event.quantity).arg(QString::fromStdString(research_field_name(event.researchField)));
+        else
+            text += "\nUse Field research with active scanners within 20 ly, limited by scanner range.";
+        if (x.expiresTurn) text += QString("\nReported dissipation year %1.").arg(qulonglong(x.expiresTurn));
         return text;
     }
     if (event.kind == GameEventKind::SpaceBattle) return space_battle_text(event);
@@ -599,6 +602,8 @@ QString event_text(const GameState& state, const GameEvent& event)
                 .arg(qulonglong(event.emission->emittedTurn)).arg(qulonglong(event.observedTurn)).arg(qulonglong(event.turn));
             if (event.emission && event.emission->activity != SignalActivity::Unclassified)
                 text += QString("\nObserved pattern — %1.").arg(signal_activity_name(event.emission->activity));
+            if (event.quantity == kLocalizedEmissionRadiusLy)
+                text += QString("\nCombined receiver bearings narrowed the signal area to ±%1 ly.").arg(event.quantity);
             text += "\nThis is an uncertain emission-time signal area. The source, owner and fleet composition are unverified; it may be a decoy. It does not track a departed source or decode its messages. The marker expires after this planning year.";
         }
         else if (event.kind == GameEventKind::MineStrike)

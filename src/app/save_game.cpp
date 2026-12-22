@@ -44,7 +44,7 @@ namespace suns {
 namespace {
 
 constexpr quint32 kSaveMagic = 0x53554E53u; // "SUNS"
-constexpr quint32 kSaveFormatVersion = 141;
+constexpr quint32 kSaveFormatVersion = 143;
 constexpr quint32 kProductionExtensionMagic = 0x50524F44u; // PROD
 constexpr quint32 kOldestSupportedSaveFormatVersion = 12;
 constexpr quint32 kTurnOrderMagic = 0x534F5244u; // "SORD"
@@ -52,6 +52,8 @@ constexpr quint32 kTurnOrderFormatVersion = 64;
 constexpr quint32 kNetworkDraftOrderFormatVersion = 65;
 constexpr quint32 kFittingTurnOrderFormatVersion = 66;
 constexpr quint32 kFittingDraftOrderFormatVersion = 67;
+constexpr quint32 kCountermeasureTurnOrderFormatVersion = 68;
+constexpr quint32 kCountermeasureDraftOrderFormatVersion = 69;
 constexpr quint32 kOldestSupportedTurnOrderFormatVersion = 1;
 constexpr quint32 kMaxCollectionItems = 100000;
 // A host keeps delivered messages for every empire across all years. The
@@ -71,14 +73,16 @@ quint8 newestEngineeringKind()
 
 quint8 newestUnknownObjectKind()
 {
-    return quint8(gReadSaveFormatVersion>=134 ? UnknownObjectKind::RogueComet
+    return quint8(gReadSaveFormatVersion>=142 ? UnknownObjectKind::SubspaceEcho
+        :gReadSaveFormatVersion>=134 ? UnknownObjectKind::RogueComet
         :gReadSaveFormatVersion>=130 ? UnknownObjectKind::RoguePlanetoid
         :gReadSaveFormatVersion>=124 ? UnknownObjectKind::DriftingDerelict : UnknownObjectKind::CompactRemnant);
 }
 
 quint8 newestShipComponent()
 {
-    return static_cast<quint8>(gReadSaveFormatVersion >= 141 ? ShipComponentType::ShipFittingScanner
+    return static_cast<quint8>(gReadSaveFormatVersion >= 143 ? ShipComponentType::CountermeasureArray
+        : gReadSaveFormatVersion >= 141 ? ShipComponentType::ShipFittingScanner
         : gReadSaveFormatVersion >= 137 ? ShipComponentType::DecoyTransmitter
         : gReadSaveFormatVersion >= 136 ? ShipComponentType::AreaJammer
         : gReadSaveFormatVersion >= 135 ? ShipComponentType::ExpeditionStargate
@@ -3814,21 +3818,21 @@ bool write_turn_orders(QIODevice& device, const TurnOrderFileData& data, QString
         return false;
     }
 
-    const auto newComponent = [](ShipComponentType component) { return component > ShipComponentType::DecoyTransmitter; };
-    const bool containsNewComponent = std::any_of(data.orders.orders.begin(), data.orders.orders.end(), [&](const auto& order) {
+    auto newestComponent = ShipComponentType::DecoyTransmitter;
+    for (const auto& order : data.orders.orders) {
         if (const auto* ship = std::get_if<CreateShipDesignOrder>(&order)) {
-            return std::any_of(ship->components.begin(), ship->components.end(), newComponent)
-                || std::any_of(ship->placements.begin(), ship->placements.end(),
-                    [&](const auto& entry) { return newComponent(entry.component); });
+            for (const auto component : ship->components) newestComponent = std::max(newestComponent, component);
+            for (const auto& slot : ship->placements) newestComponent = std::max(newestComponent, slot.component);
+        } else if (const auto* station = std::get_if<QueueStationOrder>(&order)) {
+            for (const auto component : station->construction.loadout.components)
+                newestComponent = std::max(newestComponent, component);
         }
-        if (const auto* station = std::get_if<QueueStationOrder>(&order))
-            return std::any_of(station->construction.loadout.components.begin(),
-                station->construction.loadout.components.end(), newComponent);
-        return false;
-    });
-    const auto version = containsNewComponent
-        ? (data.networkOrdersRevision ? kFittingDraftOrderFormatVersion : kFittingTurnOrderFormatVersion)
-        : (data.networkOrdersRevision ? kNetworkDraftOrderFormatVersion : kTurnOrderFormatVersion);
+    }
+    auto version = data.networkOrdersRevision ? kNetworkDraftOrderFormatVersion : kTurnOrderFormatVersion;
+    if (newestComponent >= ShipComponentType::CountermeasureArray)
+        version = data.networkOrdersRevision ? kCountermeasureDraftOrderFormatVersion : kCountermeasureTurnOrderFormatVersion;
+    else if (newestComponent == ShipComponentType::ShipFittingScanner)
+        version = data.networkOrdersRevision ? kFittingDraftOrderFormatVersion : kFittingTurnOrderFormatVersion;
 
     QDataStream stream(&device);
     stream.setVersion(QDataStream::Qt_6_4);
@@ -3863,11 +3867,11 @@ bool read_turn_orders(QIODevice& device, TurnOrderFileData& data, QString& error
         errorMessage = "This is not a Suns! turn-order file, or the file is damaged.";
         return false;
     }
-    if (version < kOldestSupportedTurnOrderFormatVersion || version > kFittingDraftOrderFormatVersion) {
+    if (version < kOldestSupportedTurnOrderFormatVersion || version > kCountermeasureDraftOrderFormatVersion) {
         errorMessage = QString("Unsupported Suns! turn-order version %1 (this build reads versions %2-%3).")
                            .arg(version)
                            .arg(kOldestSupportedTurnOrderFormatVersion)
-                           .arg(kFittingDraftOrderFormatVersion);
+                           .arg(kCountermeasureDraftOrderFormatVersion);
         return false;
     }
 
@@ -3878,12 +3882,14 @@ bool read_turn_orders(QIODevice& device, TurnOrderFileData& data, QString& error
     loaded.turnToken = static_cast<std::uint64_t>(turnToken);
     // Turn-order v2 adds ProductionKind::OrbitalStation. Version 1 otherwise
     // matches the save-v23 order payload and remains importable.
-    gReadSaveFormatVersion = version >= kFittingTurnOrderFormatVersion ? 141
+    gReadSaveFormatVersion = version >= kCountermeasureTurnOrderFormatVersion ? 143
+        : version >= kFittingTurnOrderFormatVersion ? 141
         : version >= 64 ? 138 : version >= 63 ? 137 : version >= 62 ? 136 : version >= 61 ? 135 : version >= 60 ? 134 : version >= 59 ? 133 : version >= 58 ? 132 : version >= 57 ? 131 : version >= 56 ? 129 : version >= 55 ? 127 : version >= 54 ? 126 : version >= 53 ? 125 : version >= 52 ? 123 : version >= 51 ? 122 : version >= 50 ? 120 : version >= 49 ? 111 : version >= 48 ? 109 : version >= 47 ? 107 : version >= 46 ? 106 : version >= 45 ? 105 : version >= 44 ? 104 : version >= 43 ? 103 : version >= 42 ? 102 : version >= 41 ? 101 : version >= 40 ? 97 : version >= 39 ? 96 : version >= 38 ? 94 : version >= 37 ? 92 : version >= 36 ? 90 : version >= 35 ? 89 : version >= 34 ? 88 : version >= 33 ? 87 : version >= 32 ? 86 : version >= 31 ? 85 : version >= 30 ? 84 : version >= 29 ? 82 : version >= 28 ? 81 : version >= 27 ? 78 : version >= 26 ? 77 : version >= 25 ? 75 : version >= 24 ? 74 : version >= 23 ? 71 : version >= 22 ? 70 : version >= 21 ? 66 : version >= 20 ? 65 : version >= 19 ? 62 : version >= 18 ? 60 : version >= 17 ? 59 : version >= 16 ? 58 : version >= 15 ? 57 : version >= 14 ? 56 : version >= 13 ? 55 : version >= 12 ? 54 : version >= 11 ? 52 : version == 10 ? 48 : version == 9 ? 45 : version == 8 ? 43 : version == 7 ? 39 : version == 6 ? 35 : version == 5 ? 34 : version == 4 ? 33
         : version == 3 ? 32 : version == 2 ? 31 : 23;
     readPlayerOrders(stream, loaded.orders);
     readDescriptions(stream, loaded.descriptions);
-    if (version == kNetworkDraftOrderFormatVersion || version == kFittingDraftOrderFormatVersion) {
+    if (version == kNetworkDraftOrderFormatVersion || version == kFittingDraftOrderFormatVersion
+        || version == kCountermeasureDraftOrderFormatVersion) {
         quint32 revision{};
         stream >> revision;
         loaded.networkOrdersRevision = revision;

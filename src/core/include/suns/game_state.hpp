@@ -21,7 +21,7 @@ using WormholeEndpointId = std::uint32_t;
 using UnknownObjectId = std::uint32_t;
 
 enum class UnknownObjectKind : std::uint8_t {
-    AncientProbe, CompactRemnant, DriftingDerelict, RoguePlanetoid, IonVortex, RogueComet
+    AncientProbe, CompactRemnant, DriftingDerelict, RoguePlanetoid, IonVortex, RogueComet, SubspaceEcho
 };
 enum class ObjectKnowledgeLevel : std::uint8_t { Detected, Classified, Studied };
 
@@ -409,9 +409,10 @@ enum class ShipComponentType {
     AreaJammer,
     DecoyTransmitter,
     ShipFittingScanner,
+    CountermeasureArray,
 };
 
-inline constexpr auto kLastShipComponent = ShipComponentType::ShipFittingScanner;
+inline constexpr auto kLastShipComponent = ShipComponentType::CountermeasureArray;
 
 enum class ShipComponentKind {
     Engine,
@@ -626,6 +627,7 @@ struct UnknownObject {
     UnknownObjectKind kind{UnknownObjectKind::AncientProbe};
     bool sampleRecovered{}; // Host-only finite physical stock, including lost/consumed samples.
     Position velocity; // ly/year; static landmarks retain zero velocity.
+    std::uint64_t expiresTurn{}; // First year a transient phenomenon is absent.
 };
 
 struct ScienceSample {
@@ -643,6 +645,7 @@ struct ObjectObservation {
     std::optional<UnknownObjectKind> kind;
     std::uint64_t observedTurn{}, receivedTurn{};
     std::optional<Position> velocity; // Classified, dated course; anonymous contacts expose none.
+    std::uint64_t expiresTurn{}; // A deadline disclosed by classification, never inferred from hidden absence.
     bool operator==(const ObjectObservation&) const = default;
 };
 
