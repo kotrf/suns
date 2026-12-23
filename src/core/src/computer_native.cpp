@@ -14,11 +14,14 @@
 #include <functional>
 #include <limits>
 #include <span>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace suns::computer_detail {
 namespace {
 constexpr double kBeamUpgradeFactor = 1.25;
+constexpr std::uint64_t kMiningGrowthForecastYears = 4;
+constexpr double kMiningStockYears = 12;
 
 double mining_rate(const GameState& state,const Fleet& fleet)
 {
@@ -37,6 +40,14 @@ double support_concentration(const Planet& p)
 {
     const auto c=p.observedConcentration.value_or(MineralCargo{25,25,25});
     return std::max(1.0,std::min({c.ironium,c.boranium,c.germanium}));
+}
+double support_bill(std::uint64_t population)
+{
+    return double((population + kNativeSupportPopulationPerUnit - 1) / kNativeSupportPopulationPerUnit);
+}
+double mining_budget(double bill)
+{
+    return bill + std::min(2.0, bill / 2);
 }
 std::optional<OrbitalStationHullType> needed_housing(const Planet& p,const OrbitalStation& station)
 {
@@ -162,8 +173,14 @@ void plan_native_civilization(const PlayerView& view,ComputerTurnPlan& plan,std:
             const auto owner=p?known_planet_owner(state,view.player,p->id):std::nullopt;
             if(owner && *owner==view.player)return true;
         }
-        if(goal.kind==ComputerFleetGoalKind::Resupply && at && f->task==FleetTask::RemoteMining
-            && same_position(f->position,at->position))return true;
+        if (goal.kind == ComputerFleetGoalKind::Resupply && at
+            && same_position(f->telemetry.position, at->position)) {
+            if (f->task == FleetTask::RemoteMining) return true;
+            // A battle can interrupt mining in the same turn it was issued.
+            // A fresh idle report at the destination permits an immediate retry.
+            if (f->telemetry.observedTurn == state.turn && f->pendingCommands.empty()
+                && idle(*f) && confirmed_idle(*f, goal.issuedTurn)) return true;
+        }
         return state.turn>=goal.reviewTurn && confirmed_idle(*f,goal.issuedTurn);
     });
     const auto reserved=[&](FleetId id){return std::any_of(goals.begin(),goals.end(),[&](const auto& g){return g.fleet==id;});};
@@ -233,20 +250,27 @@ void plan_native_civilization(const PlayerView& view,ComputerTurnPlan& plan,std:
         }
         return false;
     };
-    // Assign real miners to received inhabited orbits. Keep established mining
-    // running; a newly founded colony receives an idle/new ship, not free output.
+    // Count local mining capacity and commitments to other orbits.
+    // The handoff and construction budgets check working ships separately.
     const auto assigned_rate=[&](const Planet& p) {
         const auto* at=find_star(state,p.star);double rate=0;
         if(!at)return rate;
         for(const auto& f:state.fleets)if(f.owner==view.player) {
             const auto g=std::find_if(goals.begin(),goals.end(),[&](const auto& g){return g.fleet==f.id && g.kind==ComputerFleetGoalKind::Resupply;});
-            if(g!=goals.end()) {if(g->target==p.star)rate+=mining_rate(state,f);}
-            else if(same_position(f.position,at->position))rate+=mining_rate(state,f);
+            if (g != goals.end()) {
+                if (g->target == p.star) rate += mining_rate(state, f);
+            } else if ((f.task == FleetTask::RemoteMining || idle(f)) && !f.destination && f.pendingCommands.empty()
+                && same_position(f.position, at->position)) {
+                rate += mining_rate(state, f);
+            }
         }
         return rate;
     };
     const auto needed_rate=[&](const Planet& p) {
-        return (std::ceil(double(p.nativeOrbit.population)/kNativeSupportPopulationPerUnit)+0.25)*100/support_concentration(p);
+        return (support_bill(p.nativeOrbit.population)+0.25)*100/support_concentration(p);
+    };
+    const auto industrial_rate = [&](const Planet& p) {
+        return mining_budget(support_bill(p.nativeOrbit.population)) * 100 / support_concentration(p);
     };
     // Commitments count toward the destination's future supply. They cannot
     // replace the working miners a source colony needs until after arrival.
@@ -262,7 +286,7 @@ void plan_native_civilization(const PlayerView& view,ComputerTurnPlan& plan,std:
                 })) continue;
             working += mining_rate(state, other);
         }
-        return working >= needed_rate(source);
+        return working >= industrial_rate(source);
     };
     const auto can_spare_miner = [&] {
         return std::any_of(state.fleets.begin(), state.fleets.end(), [&](const auto& fleet) {
@@ -273,6 +297,12 @@ void plan_native_civilization(const PlayerView& view,ComputerTurnPlan& plan,std:
             return local && can_release_miner(fleet, *local);
         });
     };
+    const auto start_mining = [&](const Fleet& fleet, StarId target) {
+        if (goals.size() >= kMaximumComputerFleetGoals) return;
+        plan.orders.orders.push_back(SetRemoteMiningOrder{fleet.id, true});
+        goals.push_back({fleet.id, ComputerFleetGoalKind::Resupply, target, state.turn, review_turn(state, fleet)});
+    };
+    std::unordered_map<PlanetId, std::uint64_t> availableSettlers;
     for(const auto& original:state.fleets) {
         if(original.owner!=view.player || original.outpost!=OutpostKind::None || !original.pendingCommands.empty()
             || reserved(original.id))continue;
@@ -283,31 +313,41 @@ void plan_native_civilization(const PlayerView& view,ComputerTurnPlan& plan,std:
         if(mining_rate(state,fleet)>0) {
             const auto* local=colony_at(state,view.player,fleet.position);
             if(mining && (!local || !can_release_miner(original,*local)))continue;
+            // The capacity estimate includes this idle miner. Keep it local
+            // if the other ships cannot supply the source colony.
+            if (!mining && local && native_orbital_station(state, *local)
+                && assigned_rate(*local) - mining_rate(state, fleet) < needed_rate(*local)) {
+                start_mining(fleet, local->star);
+                continue;
+            }
             const Planet* target=nullptr;double best=std::numeric_limits<double>::infinity();
             for(const auto* p:colonies) {
                 const auto* star=find_star(state,p->star);if(!star)continue;
                 if(mining && p==local)continue;
                 const auto supplied=assigned_rate(*p);
-                if(mining && supplied>=needed_rate(*p))continue;
+                if(mining && supplied>=industrial_rate(*p))continue;
                 const auto score=supplied*support_concentration(*p)/100.0
-                    /std::max(1.0,std::ceil(double(p->nativeOrbit.population)/25000.0))
+                    / std::max(1.0, support_bill(p->nativeOrbit.population))
                     +distance_between(fleet.position,star->position)/10000.0;
                 if(score<best && route_warp(state,fleet,{star->position})){target=p;best=score;}
             }
             if(target) {
                 const auto* at=find_star(state,target->star);
-                if(same_position(fleet.position,at->position)) {
-                    plan.orders.orders.push_back(SetRemoteMiningOrder{fleet.id,true});
-                    goals.push_back({fleet.id,ComputerFleetGoalKind::Resupply,target->star,state.turn,review_turn(state,fleet)});
-                } else mission(fleet,*at,{FleetArrivalActionKind::RemoteMining},ComputerFleetGoalKind::Resupply);
+                if (same_position(fleet.position,at->position)) start_mining(fleet, target->star);
+                else mission(fleet,*at,{FleetArrivalActionKind::RemoteMining},ComputerFleetGoalKind::Resupply);
             }
         } else if(fleet_can_found_native_orbit(state,fleet)) {
             const auto* local=colony_at(state,view.player,fleet.position);
-            if(fleet.colonists<1000 && local && local->nativeOrbit.population>6000) {
-                const auto amount=1000-fleet.colonists;
-                if(fleet_cargo_used(state,fleet)+colonist_cargo_mass(amount)<=fleet_cargo_capacity(state,fleet)+1e-6) {
+            constexpr std::uint64_t fullLoad = 2'500;
+            if(local && fleet.colonists < fullLoad && local->nativeOrbit.population > 6'000) {
+                auto& settlers = availableSettlers.try_emplace(local->id, local->nativeOrbit.population / 4).first->second;
+                const auto space = std::max(0.0, fleet_cargo_capacity(state, fleet) - fleet_cargo_used(state, fleet));
+                const auto capacity = static_cast<std::uint64_t>(std::floor(space * kColonistsPerCargoUnit + 1e-6));
+                const auto amount = std::min({settlers, capacity, fullLoad - fleet.colonists});
+                if (amount && fleet.colonists + amount >= 1'000) {
                     plan.orders.orders.push_back(TransferCargoOrder{{local->id,0,true},{0,fleet.id},amount,{}});
-                    fleet.colonists+=amount;
+                    fleet.colonists += amount;
+                    settlers -= amount;
                 }
             }
             if(fleet.colonists)if(const auto* target=safe_target(fleet,false))
@@ -378,9 +418,9 @@ void plan_native_civilization(const PlayerView& view,ComputerTurnPlan& plan,std:
     }
     std::unordered_set<FleetId> departing;
     for(const auto& order:plan.orders.orders)if(const auto* move=std::get_if<MoveFleetOrder>(&order))departing.insert(move->fleet);
-    const ShipDesign miner{state.nextShipDesignId,view.player,"Orbital Miner Pair",ShipHullType::MiniMiner,
-        {ShipComponentType::QuickJump5,ShipComponentType::RoboMiniMiner,ShipComponentType::RoboMiniMiner}};
-    const ShipDesign lightMiner{state.nextShipDesignId,view.player,"Light Orbital Miner",ShipHullType::MiniMiner,
+    const ShipDesign miner{state.nextShipDesignId,view.player,"Orbital Miner Pair",ShipHullType::MidgetMiner,
+        {ShipComponentType::QuickJump5,ShipComponentType::RoboMidgetMiner,ShipComponentType::RoboMidgetMiner}};
+    const ShipDesign lightMiner{state.nextShipDesignId,view.player,"Light Orbital Miner",ShipHullType::MidgetMiner,
         {ShipComponentType::QuickJump5,ShipComponentType::RoboMidgetMiner}};
     const ShipDesign scout{state.nextShipDesignId,view.player,"Orbital Surveyor",ShipHullType::StarsScout,
         {ShipComponentType::QuickJump5,ShipComponentType::RhinoScanner}};
@@ -446,31 +486,65 @@ void plan_native_civilization(const PlayerView& view,ComputerTurnPlan& plan,std:
     std::stable_sort(beams.begin(), beams.end(), [](const auto* a, const auto* b) {
         return defensive_beam_score(a->effects) > defensive_beam_score(b->effects);
     });
+    const auto growthCenter = std::max_element(colonies.begin(), colonies.end(), [](const auto* a, const auto* b) {
+        return a->nativeOrbit.population < b->nativeOrbit.population;
+    });
+    const bool shortage = std::any_of(colonies.begin(), colonies.end(), [&](const auto* p) {
+        return assigned_rate(*p) < needed_rate(*p);
+    });
+    const bool pendingMiner = std::any_of(colonies.begin(), colonies.end(), [&](const auto* p) {
+        return std::any_of(p->productionQueue.begin(), p->productionQueue.end(), [&](const auto& item) {
+            const auto* design = find_ship_design(state, item.shipDesign);
+            return design && ship_design_remote_mining_rate(*design) > 0;
+        });
+    });
+    const auto minerPrice = ship_design_mineral_cost(miner);
+    // A bare upkeep surplus cannot finance more ships. Reinforce growing
+    // colonies while their stock still covers a miner and several support bills.
+    const bool shortOfMiningCapacity = std::any_of(colonies.begin(), colonies.end(), [&](const auto* p) {
+        if (p->nativeOrbit.population <= kNativeSupportPopulationPerUnit) return false;
+        const auto capacity = native_orbital_capacity(native_orbital_station(state, *p)->hull);
+        const auto growth = std::uint64_t(std::max<std::int64_t>(0, projected_native_population_change(state, *p)));
+        const auto populationAhead = p->nativeOrbit.population + kMiningGrowthForecastYears * growth;
+        const auto billAhead = support_bill(std::min(capacity, populationAhead));
+        const auto c = p->observedConcentration.value_or(MineralCargo{25, 25, 25});
+        const auto rate = assigned_rate(*p);
+        const auto low = [&](double stock, double concentration, double price) {
+            return stock < price + kMiningStockYears * billAhead && rate * concentration / 100 < mining_budget(billAhead);
+        };
+        return low(p->minerals.ironium, c.ironium, minerPrice.ironium)
+            || low(p->minerals.boranium, c.boranium, minerPrice.boranium)
+            || low(p->minerals.germanium, c.germanium, minerPrice.germanium);
+    });
     for(const auto* p:colonies) {
         // Without a current received queue, wait for evidence rather than
         // duplicating an unacknowledged remote construction command.
         if(!fresh_queue(state,*p) || !p->productionQueue.empty() || !p->nativeOrbit.population
             || !colony_has_orbital_service(state,p->id,view.player,OrbitalStationModule::Shipyard))continue;
         const auto* star=find_star(state,p->star);if(!star)continue;
-        const bool shortage=std::any_of(colonies.begin(),colonies.end(),[&](const auto* c){return assigned_rate(*c)<needed_rate(*c);});
-        const bool pendingMiner=std::any_of(colonies.begin(),colonies.end(),[&](const auto* c){
-            return std::any_of(c->productionQueue.begin(),c->productionQueue.end(),[&](const auto& item){
-                const auto* design=find_ship_design(state,item.shipDesign);
-                return design && ship_design_remote_mining_rate(*design)>0;
-            });
-        });
-        if(!pendingMiner && (miners<2 || shortage)) {
+        const auto* current = native_orbital_station(state,*p);
+        const auto fullBill = support_bill(native_orbital_capacity(current->hull));
+        const auto housing = needed_housing(*p, *current);
+        // After the first expansion, preserve the largest colony's yard and
+        // stock for housing when its population approaches the current limit.
+        const bool saveForHousing = colonies.size() > 1 && p == *growthCenter && housing
+            && station_hull_available(state, view.player, *housing);
+        if(!pendingMiner && (miners<2 || shortage || shortOfMiningCapacity)) {
             // A self-sustaining full habitat can fund its scout from mining.
             // Otherwise protect exploration before growth absorbs that income.
-            const auto* habitat=native_orbital_station(state,*p);
-            const auto fullBill=double((native_orbital_capacity(habitat->hull)+kNativeSupportPopulationPerUnit-1)/kNativeSupportPopulationPerUnit);
-            const auto& replacement = shipyard_can_build(state, *p, miner) ? miner : lightMiner;
-            const bool canFundLater=(assigned_rate(*p)+ship_design_remote_mining_rate(replacement))*support_concentration(*p)/100>fullBill;
-            const auto exploration=scouts || canFundLater ? MineralCargo{} : ship_design_mineral_cost(scout);
-            if(build(*p,miner,exploration) || build(*p,lightMiner,exploration)){++miners;continue;}
+            const auto build_miner = [&](const ShipDesign& design) {
+                const auto futureRate = assigned_rate(*p) + ship_design_remote_mining_rate(design);
+                const auto reserve = scouts || futureRate * support_concentration(*p) / 100 > fullBill
+                    ? MineralCargo{} : ship_design_mineral_cost(scout);
+                return build(*p, design, reserve);
+            };
+            if (build_miner(miner) || build_miner(lightMiner)) {
+                ++miners;
+                continue;
+            }
         }
         if(!scouts && build(*p,scout)){++scouts;continue;}
-        if(!founders && !shortage && !pendingMiner) {
+        if(!saveForHousing && !founders && !shortage && !pendingMiner) {
             // Candidate ownership/safety is known independently of a future hull.
             const bool target=std::any_of(state.planets.begin(),state.planets.end(),[&](const auto& t){
                 const auto owner=known_planet_owner(state,view.player,t.id);
@@ -487,16 +561,15 @@ void plan_native_civilization(const PlayerView& view,ComputerTurnPlan& plan,std:
                 continue; // Save for the first settler before discretionary refits.
             }
         }
-        if(shortage || pendingMiner || miners<2 || !scouts)continue;
-        const auto work=station_improvement(state,*p);
         const bool localThreat = std::find(threatened.begin(), threatened.end(), star) != threatened.end();
+        if((!saveForHousing && !localThreat && (shortage || pendingMiner)) || assigned_rate(*p)<needed_rate(*p)
+            || miners<2 || !scouts)continue;
+        const auto work=station_improvement(state,*p);
         if (!work && !localThreat) continue;
         const auto quote=native_orbital_support_quote(state,*p);
         if (quote.service != HabitatService::Normal || !quote.output) continue;
-        const auto* current=native_orbital_station(state,*p);
         const auto capacity_bill = [](OrbitalStationHullType hull) {
-            return double((native_orbital_capacity(hull) + kNativeSupportPopulationPerUnit - 1)
-                / kNativeSupportPopulationPerUnit);
+            return support_bill(native_orbital_capacity(hull));
         };
         const auto bill = capacity_bill(current->hull);
         double producing=0;

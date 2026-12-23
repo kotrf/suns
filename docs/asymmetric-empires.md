@@ -972,3 +972,53 @@ below normal support from two to zero. The second orbit spent 39 years below
 normal support, up from 26. The samples show a substantial gap in expansion
 and population for the orbital computer. Wider balance tuning and additional
 trait designs remain open under [#50](https://github.com/kotrf/suns/issues/50).
+
+### Orbital expansion and population balance
+
+The starting Dock had room for a single mining robot on the available
+Mini-Miner fit. A colony could technically cover upkeep and still earn too
+little ironium to buy another miner or a larger habitat. The planner waited
+for shortages, and its expansion queue could consume the funds for housing.
+
+Orbital Civilization can now build the Midget Miner hull. It carries two
+Robo-Midgets with a Quick Jump 5 at 174 kt, within the starting Dock's 200 kt
+limit. Both controllers use the same catalog and pay the ordinary mineral
+and production costs. The paid starting fleet and the life-support rates
+are the same.
+
+The computer budgets mining for up to four years of population growth and a
+surplus of up to 2 kt per mineral each year. It protects that income when it
+hands off a working miner and resumes mining on a fresh idle report at the
+assigned orbit. Settlers can take up to 2,500 residents, with actual cargo
+space and a shared quarter-population budget at the source. After the first
+expansion, the largest colony saves for housing when it nears capacity and
+has the research for its next hull. The existing construction budget still
+covers life support through the refit.
+
+The comparison uses `84450ce` as the baseline. Use the same three Terran
+computer empires and ordinary controlled turns as above. Rotate Generalist,
+Stargate Specialist and Orbital Civilization left by the indicated number of
+seats. Use Normal density and complete 120 turns, ending at boundary 121.
+Population counts residents in colonies. A supplied second colony has normal
+service and a working miner. A dash indicates that the milestone was absent
+at boundary 121.
+
+| Size | Seed | Rotation | Orbital population before → after | Orbital colonies before → after | Supplied second colony before → after | First Citadel after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Tiny | 17 | 0 | 185,171 → 624,660 | 3 → 3 | 71 → 31 | 67 |
+| Tiny | 42 | 1 | 173,661 → 454,991 | 2 → 3 | 34 → 16 | 99 |
+| Tiny | 123 | 2 | 190,529 → 523,550 | 2 → 3 | 31 → 30 | 94 |
+| Tiny | 256 | 0 | 220,266 → 996,083 | 4 → 8 | 21 → 14 | 80 |
+| Small | 867 | 0 | 365,779 → 1,802,210 | 5 → 7 | 41 → 25 | 48 |
+| Small | 2048 | 1 | 454,880 → 1,726,143 | 6 → 8 | 20 → 19 | 52 |
+| Small | 529 | 2 | 75,304 → 618,020 | 1 → 4 | — → 29 | 88 |
+| Tiny | 29 | 1 | 267,202 → 717,251 | 4 → 5 | 44 → 22 | 49 |
+| Small | 101 | 2 | 379,060 → 1,185,565 | 5 → 8 | 22 → 21 | 65 |
+| Small | 616 | 0 | 75,923 → 464,626 | 1 → 4 | — → 28 | 102 |
+| Tiny | 1771 | 2 | 173,608 → 946,631 | 2 → 6 | 32 → 18 | 53 |
+
+The baseline built zero Citadels. Median orbital population rose from
+190,529 to 717,251, and median colony count rose from three to five.
+Life-support casualties across these runs fell from 163,483 to 57,051.
+Seed 867 still suffered 10,624 casualties, up from 1,452. The orbital
+empire still trailed both rivals in total population in nine runs.

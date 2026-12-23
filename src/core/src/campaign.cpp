@@ -310,13 +310,17 @@ std::string research_unlock_requirement(const ResearchUnlock& unlock)
         if (!access.empty()) text += "; " + access;
     }
     if (unlock.component) if (const auto* miner = mining_technology(*unlock.component)) {
-        if (miner->advancedRemoteMining) text += "; Advanced Remote Mining";
+        if (miner->advancedRemoteMining)
+            text += unlock.component == ShipComponentType::RoboMidgetMiner
+                ? "; Advanced Remote Mining or Orbital Civilization" : "; Advanced Remote Mining";
         if (miner->excludesBasicRemoteMining) text += "; unavailable with Basic Remote Mining";
     }
     if (unlock.excludesNoRamScoops) text += "; requires ram scoops enabled";
     if (unlock.hull) if (const auto* hull = reference_hull(*unlock.hull)) {
         if (hull->access != HullAccess::Standard) text += "; " + hull_access_name(hull->access) + " hull access";
-        if (hull->requiresAdvancedRemoteMining) text += "; Advanced Remote Mining";
+        if (hull->requiresAdvancedRemoteMining)
+            text += unlock.hull == ShipHullType::MidgetMiner
+                ? "; Advanced Remote Mining or Orbital Civilization" : "; Advanced Remote Mining";
         if (hull->excludesBasicRemoteMining) text += "; unavailable with Basic Remote Mining";
         if (hull->mysteryTrader) text += "; Mystery Trader acquisition";
     }
@@ -330,7 +334,9 @@ bool ship_hull_access_applicable(const GameState& state, PlayerId player, ShipHu
     if (const auto* hull = reference_hull(type)) {
         if (hull->access != HullAccess::Standard && hull->access != owner->race.hullAccess
             && !(type == ShipHullType::StarsMiniColonyShip && owner->race.settlerEngineAccess)) return false;
-        if (hull->requiresAdvancedRemoteMining && !owner->race.advancedRemoteMining) return false;
+        const bool orbitalReplacement = type == ShipHullType::MidgetMiner
+            && owner->race.primaryTrait == PrimaryRaceTrait::HabitatCivilization;
+        if (hull->requiresAdvancedRemoteMining && !owner->race.advancedRemoteMining && !orbitalReplacement) return false;
         if (hull->excludesBasicRemoteMining && owner->race.basicRemoteMining) return false;
         if (hull->mysteryTrader) return std::any_of(state.shipDesigns.begin(), state.shipDesigns.end(), [&](const auto& design) {
             return design.owner == player && design.hull == type;

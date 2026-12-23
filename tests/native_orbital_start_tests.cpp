@@ -62,6 +62,7 @@ void early_access_is_narrow_in_playable_campaigns()
 {
     auto state = started();
     assert(ship_hull_available_to_player(state, 1, ShipHullType::MiniMiner));
+    assert(ship_hull_available_to_player(state, 1, ShipHullType::MidgetMiner));
     assert(component_available_to_player(state, 1, ShipComponentType::RoboMiniMiner));
     assert(component_available_to_player(state, 1, ShipComponentType::RoboMidgetMiner));
     assert(!ship_hull_available_to_player(state, 1, ShipHullType::HeavyTransport));
@@ -73,10 +74,12 @@ void early_access_is_narrow_in_playable_campaigns()
     }
     auto ordinary = state; ordinary.players.front().race.primaryTrait = PrimaryRaceTrait::Generalist;
     assert(!ship_hull_available_to_player(ordinary, 1, ShipHullType::MiniMiner));
+    assert(!ship_hull_available_to_player(ordinary, 1, ShipHullType::MidgetMiner));
     assert(!component_available_to_player(ordinary, 1, ShipComponentType::RoboMiniMiner));
     assert(!component_available_to_player(ordinary, 1, ShipComponentType::RoboMidgetMiner));
     auto conflicting = state; conflicting.players.front().race.basicRemoteMining = true;
     assert(!ship_hull_available_to_player(conflicting, 1, ShipHullType::MiniMiner));
+    assert(!ship_hull_available_to_player(conflicting, 1, ShipHullType::MidgetMiner));
     assert(!component_available_to_player(conflicting, 1, ShipComponentType::RoboMiniMiner));
     for (const auto controller : {PlayerController::Human, PlayerController::Computer}) {
         EmpireSetup empire{"Orbital civilization"}; empire.controller = controller;
@@ -88,13 +91,12 @@ void early_access_is_narrow_in_playable_campaigns()
     const auto generalist = generate_campaign(GalaxyConfig{}, {{"Terrans"}});
     assert(colony_output(generalist, generalist.planets.front()) == 29);
 }
-void ordinary_orders_manufacture_a_paid_replacement()
+void ordinary_orders_manufacture_a_paid_replacement(const ShipDesign& fit, double miningRate)
 {
     auto state = started();
     const auto home = state.planets.front().id;
     const auto source = state.fleets.front().id;
-    const auto fit = test::light_native_miner(1);
-    assert(ship_design_mass(fit) == 164 && ship_design_available_to_player(state, 1, fit));
+    assert(shipyard_can_build(state, state.planets.front(), fit) && ship_design_available_to_player(state, 1, fit));
     PlayerOrders orders{1, {CreateShipDesignOrder{"Replacement miner", fit.hull, fit.components},
         QueueShipDesignOrder{home, 0, "Replacement miner"}}};
     std::uint32_t workAvailable = 0;
@@ -120,7 +122,7 @@ void ordinary_orders_manufacture_a_paid_replacement()
         }
     }
     assert(years > 1 && state.planets.front().productionQueue.empty() && state.fleets.size() == 2);
-    assert(state.shipDesigns.size() == 2 && ship_design_cost(state.shipDesigns.back()) == 103);
+    assert(state.shipDesigns.size() == 2 && ship_design_cost(state.shipDesigns.back()) == ship_design_cost(fit));
     const auto& replacement = state.fleets.back();
     assert(replacement.id != source && replacement.design == state.shipDesigns.back().id);
     assert(replacement.fuel == fleet_fuel_capacity(state, replacement));
@@ -135,10 +137,11 @@ void ordinary_orders_manufacture_a_paid_replacement()
         state.planets.front().minerals.boranium-idlePaid, state.planets.front().minerals.germanium-idlePaid}));
     const auto stock = state.planets.front().minerals;
     state = TurnProcessor{}.process(state, {{1, {SetRemoteMiningOrder{replacementId, true}}}});
-    assert(same_minerals(state.players.front().history.back().remoteExtraction, {5, 2.5, 1.25}));
+    assert(same_minerals(state.players.front().history.back().remoteExtraction,
+        {miningRate, miningRate / 2, miningRate / 4}));
     const auto bill = state.planets.front().nativeOrbit.mineralUnitsPaid;
     assert(same_minerals(state.planets.front().minerals,
-        {stock.ironium+5-bill, stock.boranium+2.5-bill, stock.germanium+1.25-bill}));
+        {stock.ironium+miningRate-bill, stock.boranium+miningRate/2-bill, stock.germanium+miningRate/4-bill}));
 }
 void income_requires_supported_real_residents_and_energy()
 {
@@ -306,7 +309,13 @@ int main(int argc, char** argv)
     if (argc == 2 && std::string(argv[1]) == "industry") { native_surface_industry_never_spends_work_or_minerals(); return 0; }
     starter_is_paid_legal_and_observed();
     early_access_is_narrow_in_playable_campaigns();
-    ordinary_orders_manufacture_a_paid_replacement();
+    const auto original = test::light_native_miner(1);
+    assert(ship_design_mass(original) == 164 && ship_design_cost(original) == 103);
+    ordinary_orders_manufacture_a_paid_replacement(original, 5);
+    const ShipDesign pair{0, 1, "Two-robot miner", ShipHullType::MidgetMiner,
+        {ShipComponentType::QuickJump5, ShipComponentType::RoboMidgetMiner, ShipComponentType::RoboMidgetMiner}};
+    assert(ship_design_mass(pair) == 174 && ship_design_cost(pair) == 123);
+    ordinary_orders_manufacture_a_paid_replacement(pair, 10);
     income_requires_supported_real_residents_and_energy();
     undersupply_and_invalid_starts_are_atomic();
     starts_require_actual_nonzero_output();
