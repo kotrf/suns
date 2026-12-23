@@ -257,6 +257,60 @@ void travelling_replacement_cannot_release_working_miner()
     assert(sends_miner(plan_computer_turn(make_player_view(state, 1))));
 }
 
+void interrupted_miner_restarts_on_a_fresh_idle_report()
+{
+    auto state = test::native_orbital_defense_fixture(25'000);
+    const auto& home = test::native_defense_home(state);
+    auto& fleet = state.fleets.front();
+    fleet.task = FleetTask::None;
+    fleet.telemetry = {};
+    fleet.telemetry = confirmed_fleet_telemetry(state, fleet);
+    auto& computer = state.players.front().computer;
+    computer.initialized = true;
+    computer.decisions = {{state.turn - 1, 1, "Assign local miner"}};
+    computer.fleetGoals = {{fleet.id, ComputerFleetGoalKind::Resupply, home.star, state.turn - 1, state.turn + 2}};
+    const auto restarts = [&](const ComputerTurnPlan& plan) {
+        return std::count_if(plan.orders.orders.begin(), plan.orders.orders.end(), [&](const auto& order) {
+            const auto* mining = std::get_if<SetRemoteMiningOrder>(&order);
+            return mining && mining->fleet == fleet.id && mining->enabled;
+        });
+    };
+    const auto current = make_player_view(state, 1);
+    const auto plan = plan_computer_turn(current);
+    assert(restarts(plan) == 1);
+    auto delayed = current;
+    --delayed.state.fleets.front().telemetry.observedTurn;
+    assert(restarts(plan_computer_turn(delayed)) == 0);
+    const auto next = TurnProcessor{}.process(state, {plan.orders});
+    assert(next.fleets.front().id == fleet.id && next.fleets.front().task == FleetTask::RemoteMining);
+}
+
+void orbital_settlers_use_hold_space_and_a_shared_population_budget()
+{
+    auto state = test::native_orbital_defense_fixture(8'000);
+    const auto& home = test::native_defense_home(state);
+    auto& first = *std::find_if(state.fleets.begin(), state.fleets.end(), [&](const auto& f) {
+        return fleet_can_found_native_orbit(state, f);
+    });
+    auto second = first;
+    first.minerals.ironium = 7.5;
+    first.telemetry = {};
+    first.telemetry = confirmed_fleet_telemetry(state, first);
+    const auto firstId = first.id;
+    second.id = state.nextFleetId++;
+    state.fleets.push_back(second);
+    const auto plan = plan_computer_turn(make_player_view(state, 1));
+    auto loaded = std::uint64_t{0};
+    for (const auto& order : plan.orders.orders) if (const auto* cargo = std::get_if<TransferCargoOrder>(&order)) {
+        assert(cargo->source.planet == home.id && cargo->source.orbital && cargo->destination.fleet == firstId);
+        loaded += cargo->colonists;
+    }
+    assert(loaded == 1'750);
+    const auto next = TurnProcessor{}.process(state, {plan.orders});
+    const auto* after = find_planet(next, home.id);
+    assert(after->nativeOrbit.population == 8'000 - loaded + after->nativeOrbit.populationGrown);
+}
+
 void station_budget_covers_finite_emergency_kit_replenishment()
 {
     auto state=test::native_orbital_defense_fixture(500'000);auto& p=test::native_defense_home(state);const auto home=p.id;
@@ -892,6 +946,8 @@ int main()
     departing_miners_do_not_fund_a_station_project();
     last_years_miner_assignment_survives_delayed_telemetry();
     travelling_replacement_cannot_release_working_miner();
+    interrupted_miner_restarts_on_a_fresh_idle_report();
+    orbital_settlers_use_hold_space_and_a_shared_population_budget();
     station_budget_covers_finite_emergency_kit_replenishment();
     paid_station_weapons_can_engage_the_initial_attack_range();
     guard_requires_delivered_threat_and_survival_budget();
