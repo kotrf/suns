@@ -1,10 +1,14 @@
 #include "main_window.hpp"
+#include "route_program_dock.hpp"
 #include "suns/stations.hpp"
 #include <QApplication>
+#include <QBuffer>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QKeyEvent>
 #include <QLabel>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QTableWidget>
 #include <QTimer>
@@ -47,6 +51,14 @@ struct MainWindowTestAccess {
         if(deliver) set_survey_level(w.state_,1,2,SurveyLevel::DeepSurvey,w.state_.turn);
         ++w.planningRevision_; w.rebuildScene();
     }
+    static void setJumpDistance(MainWindow& w, double distance) {
+        w.state_.stars[1].position = {distance, 0};
+        w.state_.orbitalStations[1].components = {ShipComponentType::JumpGate};
+        set_survey_level(w.state_, 1, 2, SurveyLevel::DeepSurvey, w.state_.turn);
+        w.selection_.star = 2;
+        ++w.planningRevision_;
+        w.rebuildScene();
+    }
     static void remote(MainWindow& w) {
         auto& f=w.state_.fleets[0]; f.position={5000,0}; f.telemetry.position=f.position;
         f.telemetry.observedTurn=w.state_.turn;
@@ -55,6 +67,68 @@ struct MainWindowTestAccess {
         w.selection_.star=2; ++w.planningRevision_; w.rebuildScene();
     }
 };
+
+void use_stargate_at_the_end_of_the_speed_control(MainWindow& window)
+{
+    attachRouteProgramDock(window);
+    MainWindowTestAccess::install(window, true);
+    MainWindowTestAccess::setJumpDistance(window, 240);
+    assert(window.selectRouteProgramMapTarget(1, 2));
+    const auto gate = window.selectedFleetGateOptionForRouteProgram();
+    assert(gate && gate->source == 1 && gate->destination == 2 && !gate->blocked);
+    auto* speed = window.findChild<QProgressBar*>("routeWarpSelector");
+    auto* warning = window.findChild<QLabel*>("routeGateWarning");
+    auto* add = window.findChild<QPushButton*>("routeAddButton");
+    const auto press = [&](Qt::Key key) {
+        QKeyEvent event(QEvent::KeyPress, key, Qt::NoModifier);
+        QApplication::sendEvent(speed, &event);
+    };
+    assert(speed && warning && add && speed->maximum() == kRouteStargateSpeed);
+    press(Qt::Key_End);
+    assert(speed->format() == "Use Stargate" && !warning->isHidden());
+    assert(warning->text().contains("distance 240.0 ly / 160 ly") && warning->text().contains("+12.5"));
+    assert(add->isEnabled());
+    add->click();
+    auto order = std::get<MoveFleetOrder>(MainWindowTestAccess::orders(window).back());
+    assert(order.arrivalAction.kind == FleetArrivalActionKind::TransitStargate && order.arrivalAction.gateAllowOverload);
+    assert(order.arrivalAction.gateSource == 1 && order.arrivalAction.gateDestination == 2);
+    assert(order.destination == Position{} && order.warp <= kMaxWarp);
+    const auto row = window.selectedFleetRouteProgramRows().front();
+    assert(row.stargate && row.eta == "≈1" && row.nominalFuelCost == 0.0);
+
+    press(Qt::Key_Left);
+    const auto flight = std::get<MoveFleetOrder>(MainWindowTestAccess::orders(window).back());
+    assert(flight.warp == kMaxWarp && flight.arrivalAction.kind == FleetArrivalActionKind::None);
+    assert((flight.destination == Position{240, 0}));
+    press(Qt::Key_End);
+    assert(std::get<MoveFleetOrder>(MainWindowTestAccess::orders(window).back()).arrivalAction.gateAllowOverload);
+
+    QString error;
+    for (const auto revision : {std::optional<std::uint32_t>{}, std::optional<std::uint32_t>{4}}) {
+        const TurnOrderFileData packet{1, 1, 1, {1, {order}}, {"Use Stargate"}, revision};
+        QBuffer data;
+        assert(data.open(QIODevice::ReadWrite) && write_turn_orders(data, packet, error));
+        TurnOrderFileData loaded;
+        assert(data.seek(0) && read_turn_orders(data, loaded, error) && loaded.networkOrdersRevision == revision);
+        assert(std::get<MoveFleetOrder>(loaded.orders.orders.front()).arrivalAction == order.arrivalAction);
+    }
+
+    // An existing arrival order stays at the receiving world after conversion.
+    MainWindowTestAccess::install(window, true);
+    MainWindowTestAccess::setJumpDistance(window, 120);
+    const FleetArrivalAction unload{FleetArrivalActionKind::UnloadAll, 0, FleetCargoKind::Colonists};
+    assert(window.appendSelectedStarWaypoint(5, unload));
+    assert(window.setSelectedFleetRouteProgramLegWarp(0, kRouteStargateSpeed));
+    order = std::get<MoveFleetOrder>(MainWindowTestAccess::orders(window).back());
+    assert(order.arrivalAction.gateAllowOverload && order.queuedWaypoints.size() == 1);
+    assert((order.queuedWaypoints.front().destination == Position{120, 0}));
+    assert(order.queuedWaypoints.front().arrivalAction == unload);
+
+    MainWindowTestAccess::install(window, true);
+    MainWindowTestAccess::setJumpDistance(window, 120);
+    MainWindowTestAccess::hideDestinationGate(window, true);
+    assert(speed->maximum() == kMaxWarp);
+}
 }
 int main(int argc, char** argv)
 {
@@ -198,4 +272,5 @@ int main(int argc, char** argv)
     });
     MainWindowTestAccess::transit(window);
     assert(MainWindowTestAccess::orders(window).empty());
+    use_stargate_at_the_end_of_the_speed_control(window);
 }

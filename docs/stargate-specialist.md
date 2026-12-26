@@ -35,9 +35,16 @@ including ships and cargo, rather than checking each ship separately.
 
 ## Transit and logistics
 
-Select a fleet, then **Fleet → Transit stargate…**. The dialog shows the source
-limits, loaded mass, racial cargo rule and confirmed valid destinations. The
-station designer shows gate limits, prerequisites and price.
+Select a fleet and an orbital gate destination in the route editor. When the
+leg starts and ends at received owned orbital gates, the Speed selector gains
+**Use Stargate** past Warp 10. Choose it on a new waypoint or on an existing
+route row to schedule the hop. The route table shows the gate and its one-year
+transit. An arrival action becomes a separate waypoint at the receiving
+system. The label follows the original [Stars! speed control](https://github.com/sirgwain/stars-decompile/blob/main/decompiled/all/ship.c#L219).
+
+**Fleet → Transit stargate…** shows the source limits, loaded mass, racial cargo
+rule and confirmed valid destinations. Expedition Stargate orders use this
+dialog. The station designer shows gate limits, prerequisites and price.
 
 An immediate explicit transit still needs an idle fleet at its source, with no
 route, repeating programme, stationary work, moving target or commands in transit.
@@ -50,9 +57,18 @@ ordinary `GateFleetOrder`. One fleet can make one gate hop per year.
 Generalist gates do not carry minerals or colonists. Stargate Specialists may
 carry both, even through their ordinary Jump Gates. Cargo remains aboard and
 counts toward mass limits; unloading or colonizing requires a subsequent normal
-operation. A successful transit consumes no fuel and preserves ship stacks,
-cargo and hull damage. There is no unsafe overgating: out-of-limit orders fail
-without gate movement or fuel charge.
+operation. Gate travel consumes no fleet fuel. Safe transits preserve ship
+stacks, cargo and hull condition.
+
+**Use Stargate** explicitly authorizes overload. The selector warns when its
+current load or distance exceeds the tighter finite endpoint limit. Each
+percentage point over safe mass or range adds 0.25 percentage points of hull
+damage. The two penalties add together. The gates recheck the loaded fleet
+when the jump executes. A jump that raises hull damage to 100% destroys the
+fleet and its cargo. Otherwise the fleet reaches the receiving gate with
+the added damage before ordinary battle and repair. The turn report records
+the damage or the loss. The transit dialog and scheduled gate steps authored
+through **Add gate step…** enforce the safe limits.
 
 Turn Messages → Fleet Movement reports completed and rejected transfers through
 normal communications. The report contains an immutable transit cargo snapshot;
@@ -62,7 +78,7 @@ phase when a station also supplies that service.
 
 Frontier ships must still reach a system conventionally and establish a paid
 destination gate. Gate technology does not move stations or provide access to
-unknown/ungated space. Allied networks, unsafe overgating and traffic statistics
+unknown/ungated space. Allied networks and traffic statistics
 remain future work.
 
 ## Deferred commands and scheduled gate routes (#195)
@@ -89,8 +105,8 @@ Rules for this slice:
   the annual limit.
 - Gate steps already at the source run before ordinary movement and battle
   resolution. A successful arrival therefore participates in combat at the
-  destination that same year. Gate travel itself burns no fuel or hull health;
-  normal generation, depot service and combat remain active.
+  destination that same year. Gate travel burns no fuel. An explicitly
+  overloaded jump can damage or destroy a fleet before that battle.
 - Physical execution rechecks surviving owned endpoints, exact source position,
   loaded gross mass, range, racial cargo restrictions, hull condition and any
   requested resonance payment. It needs no headquarters link or acknowledgement
@@ -128,6 +144,10 @@ repeating templates and pending route commands all reuse the same action codec.
 Older actions keep their byte layout; v95 saves and v38 packets remain readable.
 Old packet versions reject the new ordinal. No gate prices, equipment catalog,
 rare-material rules or existing save migration policy are expanded.
+
+Save v144 and order v70 (v71 for network drafts) distinguish an explicit
+overload from ordinary and resonant gate steps. Legacy gate orders remain
+safe. A packet with no overload flag can use its previous format.
 
 ## Computer empires
 

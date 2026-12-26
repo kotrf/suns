@@ -205,8 +205,11 @@ QString event_subject(const GameState& state, const GameEvent& event)
     case GameEventKind::StargateTransit:
         subject = QString("%1 transited to %2").arg(fleetName, planetName.isEmpty()
             ? QString("(%1, %2) ly").arg(event.position.x, 0, 'f', 1).arg(event.position.y, 0, 'f', 1) : planetName);
+        if (event.quantity < 0) subject += QString(" • %1% hull damage").arg(event.quantity / -10.0, 0, 'f', 1);
         break;
-    case GameEventKind::StargateTransitFailed: subject = QString("%1: stargate transit rejected").arg(fleetName); break;
+    case GameEventKind::StargateTransitFailed:
+        subject = QString(event.quantity < 0 ? "%1: lost in a stargate overload" : "%1: stargate transit rejected").arg(fleetName);
+        break;
     case GameEventKind::MobileStargateTransit:
         subject = QString("%1 jumped to %2").arg(fleetName, mobile_stargate_destination(state, event)); break;
     case GameEventKind::MobileStargateTransitFailed:
@@ -727,13 +730,18 @@ QString event_text(const GameState& state, const GameEvent& event)
             .arg(event.deliveredMinerals.germanium).arg(qulonglong(event.deliveredColonists));
         if (mobile) text += QString("\nThe mobile gates spent %1 mg of fuel in total. The travelling fleet kept its fuel.")
             .arg(event.quantity / kFuelContainersPerMg);
-        else if (event.quantity) text += QString("\nResonant pulse consumed %1 xenocrystals at the source gate.").arg(event.quantity);
+        else if (event.quantity > 0) text += QString("\nResonant pulse consumed %1 xenocrystals at the source gate.").arg(event.quantity);
+        else if (event.quantity < 0) text += QString("\nOverload added %1 percentage points of hull damage.")
+            .arg(event.quantity / -10.0, 0, 'f', 1);
     } else if (event.kind == GameEventKind::MobileStargateTransitFailed) {
         text = QString("Turn %1  •  %2 could not transit through an Expedition Stargate. The gates spent no fuel.\n"
                        "The order made one attempt. Send a new transit order to try again.")
             .arg(qulonglong(event.observedTurn)).arg(fleetName);
     } else if (event.kind == GameEventKind::StargateTransitFailed) {
-        text = QString("Turn %1  •  %2 could not transit. The transit caused no movement or fuel charge. "
+        text = (event.quantity < 0)
+            ? QString("Turn %1  •  %2 was lost with all ships and cargo during an overloaded stargate jump.")
+                .arg(qulonglong(event.observedTurn)).arg(fleetName)
+            : QString("Turn %1  •  %2 could not transit. The transit caused no movement or fuel charge. "
                        "The resolver rechecked gate ownership, fittings, distance, loaded mass, "
                        "fleet condition and any requested resonance technology/source crystals; "
                        "at least one requirement was unavailable. No xenocrystals were consumed by this failed transit. An onboard gate step stays in place and retries next year; Stop or replacement waits for command delivery.")

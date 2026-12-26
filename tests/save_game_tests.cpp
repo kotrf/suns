@@ -2865,7 +2865,7 @@ void scheduled_gate_routes_round_trip_pending_packets_and_private_evidence()
     }
     state.nextOrbitalStationId=3;
     FleetArrivalAction gate{FleetArrivalActionKind::TransitStargate}; gate.gateSource=1; gate.gateDestination=2;
-    auto back=gate; back.gateSource=2; back.gateDestination=1;
+    auto back=gate; back.gateSource=2; back.gateDestination=1; back.gateAllowOverload=true;
     auto& fleet=state.fleets[0]; fleet.destination=Position{}; fleet.arrivalAction=gate;
     fleet.waypointQueue={{{100,0},5,back}}; fleet.repeatOrders=true;
     fleet.routeTemplate={{{0,0},5,gate},{{100,0},5,back}};
@@ -2890,9 +2890,12 @@ void scheduled_gate_routes_round_trip_pending_packets_and_private_evidence()
     assert(write_turn_order_file(ordersPath,packet,error) && read_turn_order_file(ordersPath,imported,error));
     const auto& command=std::get<MoveFleetOrder>(imported.orders.orders[0]);
     assert(command.arrivalAction==pulse && command.queuedWaypoints[0].arrivalAction==back && command.repeatOrders);
-    // An older orders reader must reject the new action rather than reinterpret it.
+    // Older packet versions reject overload flags as well as unsupported actions.
     QFile old(ordersPath); assert(old.open(QIODevice::ReadOnly)); auto bytes=old.readAll(); old.close();
     { QDataStream patch(&bytes,QIODevice::ReadWrite); assert(patch.device()->seek(4)); patch<<quint32{38}; }
+    assert(old.open(QIODevice::WriteOnly)); assert(old.write(bytes)==bytes.size()); old.close();
+    assert(!read_turn_order_file(ordersPath,imported,error));
+    { QDataStream patch(&bytes,QIODevice::ReadWrite); assert(patch.device()->seek(4)); patch<<quint32{68}; }
     assert(old.open(QIODevice::WriteOnly)); assert(old.write(bytes)==bytes.size()); old.close();
     assert(!read_turn_order_file(ordersPath,imported,error));
     // Hidden gate loss does not modify the previously delivered player file.
@@ -2903,6 +2906,8 @@ void scheduled_gate_routes_round_trip_pending_packets_and_private_evidence()
     QFile first(a), second(b); assert(first.open(QIODevice::ReadOnly) && second.open(QIODevice::ReadOnly));
     assert(first.readAll()==second.readAll());
     auto invalid=packet; std::get<MoveFleetOrder>(invalid.orders.orders[0]).arrivalAction.gateDestination=1;
+    assert(!write_turn_order_file(ordersPath,invalid,error));
+    invalid=packet; std::get<MoveFleetOrder>(invalid.orders.orders[0]).arrivalAction.gateAllowOverload=true;
     assert(!write_turn_order_file(ordersPath,invalid,error));
 }
 
