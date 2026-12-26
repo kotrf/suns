@@ -80,13 +80,70 @@ QString gateDestinationName(const GameState& state, PlanetId id)
     return star?QString::fromStdString(star->name):QString("Gate %1").arg(id);
 }
 
+const StarSystem* planetStar(const GameState& state, PlanetId id)
+{
+    const auto* planet = find_planet(state, id);
+    return planet ? find_star(state, planet->star) : nullptr;
+}
+
+std::optional<Position> fixedRouteExit(const GameState& received, const FleetWaypoint& leg)
+{
+    if (leg.targetFleet || leg.arrivalAction.kind == FleetArrivalActionKind::EnterWormhole) return {};
+    if (leg.arrivalAction.kind == FleetArrivalActionKind::TransitStargate) {
+        const auto* exit = planetStar(received, leg.arrivalAction.gateDestination);
+        return exit ? std::optional<Position>{exit->position} : std::nullopt;
+    }
+    return leg.destination;
+}
+
+std::optional<RouteProgramGateOption> routeGate(
+    const GameState& received, const Fleet& fleet, std::optional<Position> start, Position finish)
+{
+    if (!start || same_position(*start, finish)) return {};
+    const auto* from = findStarAtPosition(received, *start);
+    const auto* to = findStarAtPosition(received, finish);
+    const auto* source = from ? find_planet_at_star(received, from->id) : nullptr;
+    const auto* destination = to ? find_planet_at_star(received, to->id) : nullptr;
+    if (!source || !destination) return {};
+    const auto load = stargate_load(received, fleet, source->id, destination->id);
+    if (!load) return {};
+    RouteProgramGateOption option{source->id, destination->id};
+    if (fleet.outpost != OutpostKind::None || fleet.damagePercent >= 100) {
+        option.warning = "This fleet cannot jump while anchored or immobilized.";
+        option.blocked = true;
+    } else if (!stargate_cargo_allowed(received, fleet)) {
+        option.warning = "Unload minerals, xenocrystals and colonists before using this gate.";
+        option.blocked = true;
+    } else if (const auto damage = load->overload_damage(); damage > 0) {
+        QStringList limits;
+        if (load->maximumMassKt > 0 && load->massKt > load->maximumMassKt)
+            limits << QString("mass %1 kt / %2 kt").arg(load->massKt, 0, 'f', 1).arg(load->maximumMassKt);
+        if (load->rangeLy > 0 && load->distanceLy > load->rangeLy)
+            limits << QString("distance %1 ly / %2 ly").arg(load->distanceLy, 0, 'f', 1).arg(load->rangeLy);
+        option.warning = QString("Gate overload • %1. %2").arg(limits.join(" · "), fleet.damagePercent + damage >= 100
+            ? QString("The fleet would be lost with this load.")
+            : QString("Estimated hull damage +%1 percentage points.").arg(std::ceil(damage * 10) / 10, 0, 'f', 1));
+    }
+    return option;
+}
+
+FleetWaypoint stargateWaypoint(const GameState& received, const Fleet& fleet, const RouteProgramGateOption& gate)
+{
+    FleetArrivalAction action{FleetArrivalActionKind::TransitStargate};
+    action.gateSource = gate.source;
+    action.gateDestination = gate.destination;
+    action.gateAllowOverload = true;
+    return {planetStar(received, gate.source)->position, std::clamp<std::uint8_t>(fleet.warp, 1, kMaxWarp), action};
+}
+
 QString actionName(const GameState& state, const FleetArrivalAction& action)
 {
     if (action.kind == FleetArrivalActionKind::ScrapFleet) return "Scrap Fleet (all ships)";
     if (action.kind == FleetArrivalActionKind::BroadcastDecoy) return "Broadcast Decoy (expends probe)";
     if (action.kind == FleetArrivalActionKind::ScanOnce) return "Scan once";
     if (action.kind == FleetArrivalActionKind::TransitStargate) return QString("Gate %1 → %2%3; wait and retry if unavailable")
-        .arg(gateDestinationName(state,action.gateSource),gateDestinationName(state,action.gateDestination)).arg(action.gateResonant ? " (8 source xenocrystals on success)" : "");
+        .arg(gateDestinationName(state,action.gateSource),gateDestinationName(state,action.gateDestination))
+        .arg(action.gateResonant ? " (8 source xenocrystals on success)" : action.gateAllowOverload ? " (overload allowed)" : "");
     if (action.kind == FleetArrivalActionKind::DeployOutpost) return "Deploy outpost — permanent";
     if (action.kind == FleetArrivalActionKind::RecoverSample) return action.recoveryTarget
         ? QString("Recover specimen X%1 — one attempt").arg(action.recoveryTarget) : "Recover scientific specimen — coordinate-only attempt";
@@ -198,13 +255,15 @@ QString routeDescription(const GameState& state, const Fleet& fleet, const MoveF
     }
 
     const auto legs = static_cast<qulonglong>(1 + route.queuedWaypoints.size());
-    return QString("Program %1 — %2 leg%3%4, next %5 at W%6")
+    const bool stargate = route.arrivalAction.gateAllowOverload;
+    return QString("Program %1 — %2 leg%3%4, next %5 • %6")
         .arg(QString::fromStdString(fleet.name))
         .arg(legs)
         .arg(legs == 1 ? "" : "s")
         .arg(route.repeatOrders ? ", repeating" : "")
-        .arg(waypointName(state, route.destination, route.targetFleet))
-        .arg(route.warp);
+        .arg(stargate ? gateDestinationName(state, route.arrivalAction.gateDestination)
+                      : waypointName(state, route.destination, route.targetFleet))
+        .arg(stargate ? QString("Use Stargate") : QString("W%1").arg(route.warp));
 }
 
 std::vector<FleetWaypoint> routeLegs(const MoveFleetOrder& route)
@@ -252,6 +311,34 @@ double MainWindow::selectedFleetOverdriveDamageForRouteProgram(std::uint8_t warp
     const auto* fleet = selectedFleet();
     if (!fleet) return 0.0;
     return fleet_overdrive_damage_rate(receivedPlayerState(), fleet_player_view(state_, *fleet), warp);
+}
+
+std::optional<RouteProgramGateOption> MainWindow::selectedFleetGateOptionForRouteProgram(
+    std::optional<std::size_t> leg, std::optional<Position> draftCoordinates) const
+{
+    const auto* selected = selectedFleet();
+    if (!selected) return {};
+    const auto& received = receivedPlayerState();
+    const auto fleet = fleet_player_view(state_, *selected);
+    const auto route = effectiveRoute(state_, pendingOrders_, fleet);
+    const auto legs = route && !routeIsClearIntent(fleet, *route) ? routeLegs(*route) : std::vector<FleetWaypoint>{};
+    if (leg) {
+        if (*leg >= legs.size()) return {};
+        const auto& waypoint = legs[*leg];
+        const auto start = *leg ? fixedRouteExit(received, legs[*leg - 1]) : std::optional{fleet.position};
+        if (waypoint.arrivalAction.kind == FleetArrivalActionKind::TransitStargate
+            && (waypoint.arrivalAction.gateResonant
+                || (!waypoint.arrivalAction.gateAllowOverload
+                    && (!start || !same_position(*start, waypoint.destination))))) return {};
+        const auto exit = fixedRouteExit(received, waypoint);
+        const auto gateStart = waypoint.arrivalAction.gateAllowOverload ? std::optional{waypoint.destination} : start;
+        return exit ? routeGate(received, *selected, gateStart, *exit) : std::nullopt;
+    }
+    const auto* star = selectedStar();
+    if (!draftCoordinates && !star) return {};
+    const auto start = legs.empty() ? std::optional{fleet.position} : fixedRouteExit(received, legs.back());
+    const auto finish = draftCoordinates ? *draftCoordinates : star->position;
+    return routeGate(received, *selected, start, finish);
 }
 
 bool MainWindow::selectedFleetRepeatOrdersForRouteProgram() const
@@ -335,9 +422,9 @@ QString MainWindow::selectedFleetRouteProgramEstimate() const
     }
     for (std::size_t index = 0; index < rows.size(); ++index) {
         const auto& row = rows[index];
-        lines << QString("%1. %2 — %3 years, W%4 • Fuel %5 mg<br>%6")
+        lines << QString("%1. %2 — %3 years, %4 • Fuel %5 mg<br>%6")
             .arg(qulonglong(index + 1)).arg(row.destination.toHtmlEscaped(), row.eta)
-            .arg(row.warp).arg(row.fuel, row.arrivalAction.toHtmlEscaped());
+            .arg(row.stargate ? QString("Use Stargate") : QString("W%1").arg(row.warp), row.fuel, row.arrivalAction.toHtmlEscaped());
         if (index < legs.size() && !legs[index].targetFleet) {
             const auto* star = findStarAtPosition(received, legs[index].destination);
             const auto* colony = star ? find_planet_at_star(received, star->id) : nullptr;
@@ -384,6 +471,7 @@ std::vector<RouteProgramDisplayRow> MainWindow::selectedFleetRouteProgramRows() 
     QString fuelUncertainty;
     for (std::size_t index = 0; index < legs.size(); ++index) {
         const auto& leg = legs[index];
+        const bool selectedGateMode = leg.arrivalAction.gateAllowOverload;
         auto destination = leg.destination;
         auto destinationName = waypointName(state_, destination);
         if (leg.targetFleet) {
@@ -405,12 +493,14 @@ std::vector<RouteProgramDisplayRow> MainWindow::selectedFleetRouteProgramRows() 
             knownTime = false;
             uncertainty = "No geometric travel time is available for this leg.";
         }
-        if (knownTime) elapsed += travel_turns(departure, destination, speed);
+        if (knownTime) elapsed += travel_turns(departure, destination, speed) + (selectedGateMode ? 1 : 0);
         auto note = geometricNote;
         if (!knownTime) note += "\n" + uncertainty;
         if (leg.arrivalAction.kind == FleetArrivalActionKind::TransitStargate) {
             destinationName += " → " + gateDestinationName(receivedPlayerState(), leg.arrivalAction.gateDestination) + " [gate]";
-            note += "\nThis is the approach time to the source gate only. Gate availability, payment and transit are resolved on End Turn.";
+            note += selectedGateMode
+                ? "\nIncludes one movement year for the gate hop. Gate support and overload are rechecked on End Turn."
+                : "\nThis is the approach time to the source gate only. Gate availability, payment and transit are resolved on End Turn.";
         } else if (leg.arrivalAction.kind == FleetArrivalActionKind::EnterWormhole) {
             note += "\nThis is the approach time only. The wormhole exit and survival cannot be estimated.";
         } else if (leg.targetFleet) {
@@ -432,7 +522,8 @@ std::vector<RouteProgramDisplayRow> MainWindow::selectedFleetRouteProgramRows() 
         }
         if (!knownFuel) fuelTooltip += "\n" + fuelUncertainty;
         rows.push_back({destinationName, actionName(receivedPlayerState(), leg.arrivalAction), leg.warp, index == 0,
-            knownTime ? QString("≈%1").arg(qulonglong(elapsed)) : QString("—"), note, fuel, fuelTooltip, nominalFuelCost});
+            knownTime ? QString("≈%1").arg(qulonglong(elapsed)) : QString("—"), note, fuel, fuelTooltip, nominalFuelCost,
+            selectedGateMode});
         departure = destination;
         if (leg.targetFleet || leg.arrivalAction.kind != FleetArrivalActionKind::None) {
             knownTime = false;
@@ -832,7 +923,7 @@ bool MainWindow::appendSelectedStarWaypoint(std::uint8_t warp, FleetArrivalActio
         : std::nullopt;
     const auto* fleet = visibleFleetStorage ? &*visibleFleetStorage : nullptr;
     const auto* star = selectedStar();
-    if (!fleet || !star || !fleet_warp_valid(state_, *fleet, warp)) {
+    if (!fleet || !star || (warp != kRouteStargateSpeed && !fleet_warp_valid(state_, *fleet, warp))) {
         statusBar()->showMessage("Select a fleet and destination star with a valid Warp first");
         return false;
     }
@@ -911,7 +1002,7 @@ bool MainWindow::appendSelectedStarWaypoint(std::uint8_t warp, FleetArrivalActio
         if (!confirmFleetColonization(*fleet, known ? *planet : unknown, true)) return false;
     }
 
-    if (!compareRoutes) return appendRouteWaypoint(star->position, 0, warp, arrivalAction);
+    if (!compareRoutes || warp == kRouteStargateSpeed) return appendRouteWaypoint(star->position, 0, warp, arrivalAction);
     auto departure=*fleet;
     if (const auto route=effectiveRoute(state_,pendingOrders_,*fleet); route && !routeIsClearIntent(*fleet,*route)) {
         if (route->targetFleet || std::any_of(route->queuedWaypoints.begin(),route->queuedWaypoints.end(),
@@ -996,7 +1087,7 @@ bool MainWindow::appendRouteWaypoint(
         ? std::optional<Fleet>{fleet_player_view(state_, *authoritativeFleet)}
         : std::nullopt;
     const auto* fleet = visibleFleetStorage ? &*visibleFleetStorage : nullptr;
-    if (!fleet || !fleet_warp_valid(state_, *fleet, warp)) return false;
+    if (!fleet || (warp != kRouteStargateSpeed && !fleet_warp_valid(state_, *fleet, warp))) return false;
     if(arrivalAction.kind==FleetArrivalActionKind::RecoverSample) {
         if(!arrivalAction.recoveryTarget)arrivalAction.recoveryTarget=science_recovery_target(receivedPlayerState(),pendingOrders_.player,destination);
         if(!arrivalAction.recoveryTarget || !sample_observation_received(receivedPlayerState(),pendingOrders_.player,arrivalAction.recoveryTarget)) {
@@ -1011,6 +1102,23 @@ bool MainWindow::appendRouteWaypoint(
     }
 
     auto route = effectiveRoute(state_, pendingOrders_, *fleet);
+    FleetWaypoint leg{destination, warp, arrivalAction, targetFleet};
+    std::optional<FleetWaypoint> afterJump;
+    if (warp == kRouteStargateSpeed) {
+        if (targetFleet || arrivalAction.kind == FleetArrivalActionKind::TransitStargate) return false;
+        const auto& received = receivedPlayerState();
+        auto departure = std::optional{fleet->position};
+        if (route && !routeIsClearIntent(*fleet, *route)) departure = fixedRouteExit(received,
+            route->queuedWaypoints.empty() ? FleetWaypoint{route->destination, route->warp, route->arrivalAction, route->targetFleet}
+                                           : route->queuedWaypoints.back());
+        const auto gate = routeGate(received, *authoritativeFleet, departure, destination);
+        if (!gate || gate->blocked) {
+            statusBar()->showMessage(gate ? gate->warning : "Select two known owned orbital gates.", 5000);
+            return false;
+        }
+        leg = stargateWaypoint(received, *fleet, *gate);
+        if (arrivalAction.kind != FleetArrivalActionKind::None) afterJump = FleetWaypoint{destination, leg.warp, arrivalAction};
+    }
     if (route && !routeIsClearIntent(*fleet, *route)) {
         const auto& finalAction = route->queuedWaypoints.empty()
             ? route->arrivalAction
@@ -1023,10 +1131,11 @@ bool MainWindow::appendRouteWaypoint(
             statusBar()->showMessage("Disable Repeat Orders before adding a terminal action", 3000);
             return false;
         }
-        route->queuedWaypoints.push_back({destination, warp, arrivalAction, targetFleet});
+        route->queuedWaypoints.push_back(std::move(leg));
     } else {
-        route = MoveFleetOrder{fleet->id, destination, warp, arrivalAction, {}, false, targetFleet};
+        route = MoveFleetOrder{fleet->id, leg.destination, leg.warp, std::move(leg.arrivalAction), {}, false, leg.targetFleet};
     }
+    if (afterJump) route->queuedWaypoints.push_back(std::move(*afterJump));
     const auto description = routeDescription(state_, *fleet, *route);
     stageFleetMove(std::move(*route), description);
     return true;
@@ -1227,21 +1336,43 @@ bool MainWindow::setSelectedFleetRouteProgramLegAction(std::size_t index, FleetA
 bool MainWindow::setSelectedFleetRouteProgramLegWarp(std::size_t index, std::uint8_t warp)
 {
     const auto* source = selectedFleet();
-    if (!source || warp < 1 || warp > kMaxWarp) return false;
+    if (!source || warp < 1 || warp > kRouteStargateSpeed) return false;
     const auto fleet = fleet_player_view(state_, *source);
     if (fleet_max_warp(state_, fleet) == 0) return false;
     auto route = effectiveRoute(state_, pendingOrders_, fleet);
     if (!route || routeIsClearIntent(fleet, *route)) return false;
-    if (index == 0) {
-        if (route->warp == warp) return true;
-        route->warp = warp;
+    auto legs = routeLegs(*route);
+    if (index >= legs.size()) return false;
+    auto& leg = legs[index];
+    if (warp == kRouteStargateSpeed) {
+        if (leg.arrivalAction.gateAllowOverload) return true;
+        const auto gate = selectedFleetGateOptionForRouteProgram(index);
+        if (!gate || gate->blocked) {
+            statusBar()->showMessage(gate ? gate->warning : "Select two known owned orbital gates.", 5000);
+            return false;
+        }
+        auto before = std::move(leg);
+        leg = stargateWaypoint(receivedPlayerState(), fleet, *gate);
+        if (before.arrivalAction.kind != FleetArrivalActionKind::None
+            && before.arrivalAction.kind != FleetArrivalActionKind::TransitStargate) {
+            legs.insert(legs.begin() + static_cast<std::ptrdiff_t>(index + 1), std::move(before));
+        }
     } else {
-        if (index > route->queuedWaypoints.size()) return false;
-        auto& leg = route->queuedWaypoints[index - 1];
-        if (leg.warp == warp) return true;
-        leg.warp = warp;
+        if (leg.arrivalAction.gateAllowOverload) {
+            const auto exit = fixedRouteExit(receivedPlayerState(), leg);
+            if (!exit) return false;
+            leg = FleetWaypoint{*exit, warp, {}};
+        } else {
+            if (leg.warp == warp) return true;
+            leg.warp = warp;
+        }
     }
-    return stageSelectedFleetRoute(fleet, *route, "Selected route leg Warp updated for End Turn");
+    route->destination = legs.front().destination;
+    route->warp = legs.front().warp;
+    route->arrivalAction = std::move(legs.front().arrivalAction);
+    route->targetFleet = legs.front().targetFleet;
+    route->queuedWaypoints.assign(std::next(legs.begin()), legs.end());
+    return stageSelectedFleetRoute(fleet, std::move(*route), "Waypoint speed updated for End Turn");
 }
 
 bool MainWindow::removeSelectedFleetRouteProgramLeg(std::size_t index)

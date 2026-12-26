@@ -259,6 +259,49 @@ FleetArrivalAction gate_step(PlanetId source, PlanetId destination, bool resonan
     action.gateSource=source; action.gateDestination=destination; action.gateResonant=resonant;
     return action;
 }
+void explicit_overload_uses_both_limits_and_can_destroy_the_fleet()
+{
+    auto state = network(C::InfinityStargate);
+    state.orbitalStations[0].components = {C::JumpGate};
+    state.orbitalStations[1].modules.clear(); // Measure transit damage before any destination shipyard repairs.
+    state.stars[1].position = {200, 0};
+    auto& fleet = state.fleets.front();
+    const auto singleMass = fleet_gross_mass(state, fleet);
+    fleet.ships = {{fleet.design, static_cast<std::uint32_t>(std::ceil(500 / singleMass))}};
+    const auto load = stargate_load(state, fleet, 1, 2);
+    assert(load && load->distanceLy == 200 && load->rangeLy == 160
+        && load->maximumMassKt == 450 && load->massKt > 450);
+    const auto damage = 25 * (load->massKt / 450 - 1 + 200.0 / 160 - 1);
+    assert(std::abs(load->overload_damage() - damage) < 1e-8);
+
+    auto action = gate_step(1, 2);
+    const auto run = [&](const GameState& start) {
+        return TurnProcessor{}.process_with_events(start, {{1, {MoveFleetOrder{fleet.id, {0, 0}, 5, action}}}});
+    };
+    const auto waiting = run(state);
+    assert(waiting.state.fleets.front().position == fleet.position && waiting.state.fleets.front().damagePercent == 0);
+    action.gateAllowOverload = true;
+    const auto jumped = run(state);
+    const auto& arrived = jumped.state.fleets.front();
+    assert(arrived.position == state.stars[1].position && arrived.fuel == fleet.fuel);
+    assert(std::abs(arrived.damagePercent - damage) < 1e-8);
+    assert(arrived.lastMovedTurn == jumped.state.turn && fleet_ship_count(arrived, fleet.design) == fleet_ship_count(fleet));
+
+    auto destroyedGate = state;
+    destroyedGate.orbitalStations.back().components.clear();
+    const auto rejected = run(destroyedGate);
+    assert(rejected.state.fleets.front().position == fleet.position
+        && rejected.state.fleets.front().arrivalAction->gateAllowOverload);
+
+    auto lethal = state;
+    lethal.stars[1].position = {800, 0};
+    const auto lost = run(lethal);
+    assert(lost.state.fleets.empty());
+    assert(std::any_of(lost.events.begin(), lost.events.end(), [&](const auto& event) {
+        return event.fleet == fleet.id && event.kind == GameEventKind::StargateTransitFailed
+            && event.quantity < 0 && event.severity == GameEventSeverity::Critical;
+    }));
+}
 void autonomous_gate_routes_use_separate_years_and_real_approach_fuel()
 {
     auto s=network(); const auto fuel=s.fleets[0].fuel;
@@ -478,6 +521,7 @@ void rendezvous_preserves_the_gate_spent_movement_year()
 }
 int main()
 {
+    explicit_overload_uses_both_limits_and_can_destroy_the_fleet();
     rendezvous_preserves_the_gate_spent_movement_year();
     autonomous_gate_routes_use_separate_years_and_real_approach_fuel();
     gate_route_waits_rechecks_and_never_charges_failed_pulses();

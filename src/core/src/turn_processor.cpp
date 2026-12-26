@@ -1617,14 +1617,25 @@ bool finish_fleet_arrival(GameState& state, Fleet& fleet, std::vector<FleetId>& 
             if (star) fleet.destination = star->position;
             return false;
         }
+        const auto damageBefore = fleet.damagePercent;
+        const auto departure = fleet.position;
         const bool transferred = transfer_fleet_through_stargate(state, fleet.owner, fleet.id,
-            action.gateSource, action.gateDestination, action.gateResonant, true, &depotFuel);
-        const auto* planet = find_planet(state, transferred ? action.gateDestination : action.gateSource);
-        queue_player_report(state, fleet.owner, transferred ? PlayerReportKind::StargateTransit
-                : PlayerReportKind::StargateTransitFailed, fleet.position, state.turn + 1,
+            action.gateSource, action.gateDestination, action.gateResonant, true, &depotFuel, action.gateAllowOverload);
+        const bool lost = transferred && fleet.damagePercent >= 100;
+        const auto damage = transferred ? fleet.damagePercent - damageBefore : 0.0;
+        const auto* planet = find_planet(state, transferred && !lost ? action.gateDestination : action.gateSource);
+        // Gate reports carry either the crystals spent or damage in negative tenths of a percent.
+        const auto quantity = damage > 0 ? -static_cast<std::int32_t>(std::ceil(damage * 10))
+            : transferred && action.gateResonant ? static_cast<std::int32_t>(kResonantGateCrystals) : 0;
+        queue_player_report(state, fleet.owner, transferred && !lost ? PlayerReportKind::StargateTransit
+                : PlayerReportKind::StargateTransitFailed, lost ? departure : fleet.position, state.turn + 1,
             planet ? planet->star : 0, planet ? planet->id : 0, fleet.id, 0, ProductionKind::ColonyShip,
-            transferred && action.gateResonant ? kResonantGateCrystals : 0, ResearchField::Electronics, 0,
+            quantity, ResearchField::Electronics, 0,
             fleet.minerals, fleet.colonists);
+        if (lost) {
+            consumedFleets.push_back(fleet.id);
+            return true;
+        }
         if (!transferred) {
             // Hold and retry on the next turn. A delayed stop/replacement uses
             // the same ordinary command path as any other route programme.
@@ -2026,9 +2037,9 @@ void advance_fleets(GameState& state, std::vector<ColonyFreightDelivery>& freigh
     }
     for (const auto id : fleetIds) {
         auto* fleet = fleet_by_id(state, id);
-        if (!fleet || fleet->targetFleet == 0) continue;
+        if (!fleet || fleet_id_list_contains(consumedFleets, id) || fleet->targetFleet == 0) continue;
         auto* target = friendly_fleet(state, fleet->owner, fleet->targetFleet);
-        if (!target) {
+        if (!target || fleet_id_list_contains(consumedFleets, target->id)) {
             abandon_lost_fleet_target(state, *fleet);
             skipMovement.push_back(id);
             continue;

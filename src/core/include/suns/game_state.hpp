@@ -1652,6 +1652,7 @@ struct FleetArrivalAction {
     double reserveFuel{}; // SupplyOutpost: fuel delivery to a fleet target or a fixed outpost, in mg.
     PlanetId gateSource{}, gateDestination{}; // TransitStargate: approach source, then wait/retry locally.
     bool gateResonant{};
+    bool gateAllowOverload{};
     std::uint32_t mineralReserve{}, mineralMinimum{}; // LoadMinerals only, whole kt.
     TransportLineId transportLine{}; // UnloadTransportLine only.
     std::uint64_t transportRevision{};
