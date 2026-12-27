@@ -115,14 +115,43 @@ void use_stargate_at_the_end_of_the_speed_control(MainWindow& window)
 
     // An existing arrival order stays at the receiving world after conversion.
     MainWindowTestAccess::install(window, true);
-    MainWindowTestAccess::setJumpDistance(window, 120);
+    MainWindowTestAccess::setJumpDistance(window, 20);
     const FleetArrivalAction unload{FleetArrivalActionKind::UnloadAll, 0, FleetCargoKind::Colonists};
     assert(window.appendSelectedStarWaypoint(5, unload));
+    const auto state = MainWindowTestAccess::snapshot(window);
+    const auto control = TurnProcessor{}.process(state, {{1, MainWindowTestAccess::orders(window)}});
+    assert(control.fleets.front().colonists == 0);
     assert(window.setSelectedFleetRouteProgramLegWarp(0, kRouteStargateSpeed));
     order = std::get<MoveFleetOrder>(MainWindowTestAccess::orders(window).back());
-    assert(order.arrivalAction.gateAllowOverload && order.queuedWaypoints.size() == 1);
-    assert((order.queuedWaypoints.front().destination == Position{120, 0}));
+    assert(order.arrivalAction.gateHasArrivalWaypoint && order.queuedWaypoints.size() == 1);
+    assert((order.queuedWaypoints.front().destination == Position{20, 0}));
     assert(order.queuedWaypoints.front().arrivalAction == unload);
+    assert(window.setSelectedFleetRepeatOrdersForRouteProgram(true));
+    assert(window.setSelectedFleetRouteProgramLegWarp(0, 5));
+    const auto& restoredOrder = std::get<MoveFleetOrder>(MainWindowTestAccess::orders(window).back());
+    assert(restoredOrder.arrivalAction == unload && restoredOrder.queuedWaypoints.empty() && !restoredOrder.repeatOrders);
+    const auto restored = TurnProcessor{}.process(state, {{1, MainWindowTestAccess::orders(window)}});
+    assert(restored.fleets.front().position == control.fleets.front().position);
+    assert(restored.fleets.front().colonists == control.fleets.front().colonists);
+
+    // Removing the generated row leaves an independently added arrival order at the same destination.
+    MainWindowTestAccess::install(window, true);
+    MainWindowTestAccess::setJumpDistance(window, 20);
+    assert(window.appendSelectedStarWaypoint(kRouteStargateSpeed, unload));
+    assert(window.selectedFleetRouteProgramLegAction(0)->gateHasArrivalWaypoint);
+    const TurnOrderFileData linked{1, 1, 1, {1, MainWindowTestAccess::orders(window)}, {"Use Stargate"}, 4};
+    QBuffer draft;
+    assert(draft.open(QIODevice::ReadWrite) && write_turn_orders(draft, linked, error));
+    TurnOrderFileData imported;
+    assert(draft.seek(0) && read_turn_orders(draft, imported, error) && imported.networkOrdersRevision == 4);
+    assert(std::get<MoveFleetOrder>(imported.orders.orders.front()).arrivalAction.gateHasArrivalWaypoint);
+    assert(window.appendSelectedStarWaypoint(5, unload));
+    assert(window.removeSelectedFleetRouteProgramLeg(1));
+    assert(!window.selectedFleetRouteProgramLegAction(0)->gateHasArrivalWaypoint);
+    assert(window.setSelectedFleetRouteProgramLegWarp(0, 5));
+    const auto& separate = std::get<MoveFleetOrder>(MainWindowTestAccess::orders(window).back());
+    assert(separate.arrivalAction.kind == FleetArrivalActionKind::None && separate.queuedWaypoints.size() == 1);
+    assert(separate.queuedWaypoints.front().arrivalAction == unload);
 
     MainWindowTestAccess::install(window, true);
     MainWindowTestAccess::setJumpDistance(window, 120);

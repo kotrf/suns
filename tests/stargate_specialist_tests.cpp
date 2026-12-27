@@ -302,6 +302,47 @@ void explicit_overload_uses_both_limits_and_can_destroy_the_fleet()
             && event.quantity < 0 && event.severity == GameEventSeverity::Critical;
     }));
 }
+
+void remote_overload_loss_stays_unknown_until_the_report_arrives()
+{
+    auto state = network(C::JumpGate);
+    state.stars[1].position = {800, 0};
+    auto& fleet = state.fleets.front();
+    fleet.position = state.stars[1].position;
+    fleet.destination = fleet.position;
+    fleet.arrivalAction = gate_step(2, 1);
+    fleet.arrivalAction->gateAllowOverload = true;
+    fleet.telemetry.position = fleet.position;
+    fleet.telemetry.destination = fleet.destination;
+    fleet.telemetry.arrivalAction = fleet.arrivalAction;
+    fleet.telemetry.ships = fleet.ships;
+    const auto fleetId = fleet.id;
+    const auto reportedLoss = [&](const TurnResult& result) {
+        return std::any_of(result.events.begin(), result.events.end(), [&](const auto& event) {
+            return event.fleet == fleetId && event.kind == GameEventKind::StargateTransitFailed
+                && event.quantity < 0 && event.severity == GameEventSeverity::Critical;
+        });
+    };
+
+    auto result = TurnProcessor{}.process_with_events(state, {});
+    assert(result.state.fleets.empty());
+    const auto& reports = result.state.players.front().pendingPlayerReports;
+    const auto report = std::find_if(reports.begin(), reports.end(), [&](const auto& entry) {
+        return entry.fleet == fleetId && entry.kind == PlayerReportKind::StargateTransitFailed;
+    });
+    assert(report != reports.end() && report->deliveryTurn > result.state.turn && report->deliveryTurn < state.turn + 30);
+    const auto due = report->deliveryTurn;
+    while (result.state.turn < due) {
+        assert(!reportedLoss(result));
+        const auto known = make_player_view(result.state, 1).state;
+        assert(known.fleets.size() == 1 && known.fleets.front().id == fleetId);
+        assert(known.fleets.front().position == fleet.position && known.fleets.front().damagePercent == fleet.telemetry.damagePercent);
+        result = TurnProcessor{}.process_with_events(result.state, {});
+    }
+    assert(reportedLoss(result) && result.state.pendingFleetLossContacts.empty());
+    assert(make_player_view(result.state, 1).state.fleets.empty());
+}
+
 void autonomous_gate_routes_use_separate_years_and_real_approach_fuel()
 {
     auto s=network(); const auto fuel=s.fleets[0].fuel;
@@ -521,6 +562,7 @@ void rendezvous_preserves_the_gate_spent_movement_year()
 }
 int main()
 {
+    remote_overload_loss_stays_unknown_until_the_report_arrives();
     explicit_overload_uses_both_limits_and_can_destroy_the_fleet();
     rendezvous_preserves_the_gate_spent_movement_year();
     autonomous_gate_routes_use_separate_years_and_real_approach_fuel();

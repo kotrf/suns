@@ -1633,6 +1633,13 @@ bool finish_fleet_arrival(GameState& state, Fleet& fleet, std::vector<FleetId>& 
             quantity, ResearchField::Electronics, 0,
             fleet.minerals, fleet.colonists);
         if (lost) {
+            const auto delivery = find_player(state, fleet.owner)->pendingPlayerReports.back().deliveryTurn;
+            if (delivery > state.turn + 1) {
+                auto contact = fleet;
+                contact.damagePercent = damageBefore;
+                contact.pendingCommands.clear();
+                state.pendingFleetLossContacts.push_back({std::move(contact), delivery});
+            }
             consumedFleets.push_back(fleet.id);
             return true;
         }

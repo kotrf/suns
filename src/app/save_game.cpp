@@ -44,7 +44,7 @@ namespace suns {
 namespace {
 
 constexpr quint32 kSaveMagic = 0x53554E53u; // "SUNS"
-constexpr quint32 kSaveFormatVersion = 144;
+constexpr quint32 kSaveFormatVersion = 145;
 constexpr quint32 kProductionExtensionMagic = 0x50524F44u; // PROD
 constexpr quint32 kOldestSupportedSaveFormatVersion = 12;
 constexpr quint32 kTurnOrderMagic = 0x534F5244u; // "SORD"
@@ -56,6 +56,11 @@ constexpr quint32 kCountermeasureTurnOrderFormatVersion = 68;
 constexpr quint32 kCountermeasureDraftOrderFormatVersion = 69;
 constexpr quint32 kGateOverloadOrderFormatVersion = 70;
 constexpr quint32 kGateOverloadDraftOrderFormatVersion = 71;
+constexpr quint32 kGateArrivalOrderFormatVersion = 72;
+constexpr quint32 kGateArrivalDraftOrderFormatVersion = 73;
+constexpr quint8 kGateResonantFlag = 1;
+constexpr quint8 kGateOverloadFlag = 2;
+constexpr quint8 kGateArrivalWaypointFlag = 4;
 constexpr quint32 kOldestSupportedTurnOrderFormatVersion = 1;
 constexpr quint32 kMaxCollectionItems = 100000;
 // A host keeps delivered messages for every empire across all years. The
@@ -271,7 +276,9 @@ UnknownObjectId readRecoveryTarget(QDataStream& stream,bool active)
 
 void writeArrivalAction(QDataStream& stream, const FleetArrivalAction& value)
 {
-    if (!mineral_load_policy_valid(value) || !transport_unload_valid(value)) { stream.setStatus(QDataStream::WriteFailed); return; }
+    if (!mineral_load_policy_valid(value) || !transport_unload_valid(value) || !stargate_action_valid(value)) {
+        stream.setStatus(QDataStream::WriteFailed); return;
+    }
     if (value.colonyPlan && value.kind != FleetArrivalActionKind::Colonize) { stream.setStatus(QDataStream::WriteFailed); return; }
     writeEnum(stream, value.kind);
     stream << static_cast<quint64>(value.reservePopulation);
@@ -282,15 +289,11 @@ void writeArrivalAction(QDataStream& stream, const FleetArrivalAction& value)
         || (value.kind != FleetArrivalActionKind::SupplyOutpost && value.reserveFuel != 0)) { stream.setStatus(QDataStream::WriteFailed); return; }
     if (value.kind == FleetArrivalActionKind::SupplyOutpost) stream << value.reserveFuel;
     if (value.kind == FleetArrivalActionKind::TransitStargate) {
-        if (!value.gateSource || !value.gateDestination || value.gateSource == value.gateDestination
-            || (value.gateResonant && value.gateAllowOverload)) {
-            stream.setStatus(QDataStream::WriteFailed); return;
-        }
         // Flags 0 and 1 retain the old boolean layout for ordinary and resonant steps.
-        const auto flags = quint8(value.gateAllowOverload ? 2 : value.gateResonant ? 1 : 0);
+        const auto flags = quint8((value.gateResonant ? kGateResonantFlag : 0)
+            | (value.gateAllowOverload ? kGateOverloadFlag : 0) | (value.gateHasArrivalWaypoint ? kGateArrivalWaypointFlag : 0));
         stream << quint32(value.gateSource) << quint32(value.gateDestination) << flags;
-    } else if (value.gateSource || value.gateDestination || value.gateResonant || value.gateAllowOverload)
-        stream.setStatus(QDataStream::WriteFailed);
+    }
     if(value.kind==FleetArrivalActionKind::LoadMinerals)stream<<quint32(value.mineralReserve)<<quint32(value.mineralMinimum);
     if((value.kind==FleetArrivalActionKind::UnloadTransportLine || value.kind==FleetArrivalActionKind::UnloadTransportStop)) {
         stream<<quint32(value.transportLine)<<quint64(value.transportRevision)<<quint32(value.transportDestination)<<quint32(value.destinationTarget);
@@ -323,16 +326,19 @@ void readArrivalAction(QDataStream& stream, FleetArrivalAction& value)
     if (value.kind == FleetArrivalActionKind::SupplyOutpost) stream >> value.reserveFuel;
     if (!std::isfinite(value.reserveFuel) || value.reserveFuel < 0 || value.reserveFuel > 1e12) markCorrupt(stream);
     value.gateSource = value.gateDestination = 0;
-    value.gateResonant = value.gateAllowOverload = false;
+    value.gateResonant = value.gateAllowOverload = value.gateHasArrivalWaypoint = false;
     if (value.kind == FleetArrivalActionKind::TransitStargate) {
         quint32 source{}, destination{};
         quint8 flags{};
         stream >> source >> destination >> flags;
         value.gateSource = source; value.gateDestination = destination;
-        value.gateResonant = flags == 1;
-        value.gateAllowOverload = flags == 2;
-        if (!source || !destination || source == destination || flags > (gReadSaveFormatVersion >= 144 ? 2 : 1))
-            markCorrupt(stream);
+        value.gateResonant = (flags & kGateResonantFlag) != 0;
+        value.gateAllowOverload = (flags & kGateOverloadFlag) != 0;
+        value.gateHasArrivalWaypoint = (flags & kGateArrivalWaypointFlag) != 0;
+        auto supportedFlags = kGateResonantFlag;
+        if (gReadSaveFormatVersion >= 144) supportedFlags |= kGateOverloadFlag;
+        if (gReadSaveFormatVersion >= 145) supportedFlags |= kGateArrivalWaypointFlag;
+        if ((flags & ~supportedFlags) || !stargate_action_valid(value)) markCorrupt(stream);
     }
     value.mineralReserve=value.mineralMinimum=0;
     if(value.kind==FleetArrivalActionKind::LoadMinerals)stream>>value.mineralReserve>>value.mineralMinimum;
@@ -3831,6 +3837,11 @@ bool write_turn_orders(QIODevice& device, const TurnOrderFileData& data, QString
 
     auto newestComponent = ShipComponentType::DecoyTransmitter;
     bool gateOverload = false;
+    bool gateArrivalWaypoint = false;
+    const auto scanGateAction = [&](const FleetArrivalAction& action) {
+        gateOverload |= action.gateAllowOverload;
+        gateArrivalWaypoint |= action.gateHasArrivalWaypoint;
+    };
     for (const auto& order : data.orders.orders) {
         if (const auto* ship = std::get_if<CreateShipDesignOrder>(&order)) {
             for (const auto component : ship->components) newestComponent = std::max(newestComponent, component);
@@ -3839,13 +3850,14 @@ bool write_turn_orders(QIODevice& device, const TurnOrderFileData& data, QString
             for (const auto component : station->construction.loadout.components)
                 newestComponent = std::max(newestComponent, component);
         } else if (const auto* move = std::get_if<MoveFleetOrder>(&order)) {
-            gateOverload |= move->arrivalAction.gateAllowOverload
-                || std::any_of(move->queuedWaypoints.begin(), move->queuedWaypoints.end(),
-                    [](const auto& waypoint) { return waypoint.arrivalAction.gateAllowOverload; });
+            scanGateAction(move->arrivalAction);
+            for (const auto& waypoint : move->queuedWaypoints) scanGateAction(waypoint.arrivalAction);
         }
     }
     auto version = data.networkOrdersRevision ? kNetworkDraftOrderFormatVersion : kTurnOrderFormatVersion;
-    if (gateOverload)
+    if (gateArrivalWaypoint)
+        version = data.networkOrdersRevision ? kGateArrivalDraftOrderFormatVersion : kGateArrivalOrderFormatVersion;
+    else if (gateOverload)
         version = data.networkOrdersRevision ? kGateOverloadDraftOrderFormatVersion : kGateOverloadOrderFormatVersion;
     else if (newestComponent >= ShipComponentType::CountermeasureArray)
         version = data.networkOrdersRevision ? kCountermeasureDraftOrderFormatVersion : kCountermeasureTurnOrderFormatVersion;
@@ -3885,11 +3897,11 @@ bool read_turn_orders(QIODevice& device, TurnOrderFileData& data, QString& error
         errorMessage = "This is not a Suns! turn-order file, or the file is damaged.";
         return false;
     }
-    if (version < kOldestSupportedTurnOrderFormatVersion || version > kGateOverloadDraftOrderFormatVersion) {
+    if (version < kOldestSupportedTurnOrderFormatVersion || version > kGateArrivalDraftOrderFormatVersion) {
         errorMessage = QString("Unsupported Suns! turn-order version %1 (this build reads versions %2-%3).")
                            .arg(version)
                            .arg(kOldestSupportedTurnOrderFormatVersion)
-                           .arg(kGateOverloadDraftOrderFormatVersion);
+                           .arg(kGateArrivalDraftOrderFormatVersion);
         return false;
     }
 
@@ -3900,7 +3912,8 @@ bool read_turn_orders(QIODevice& device, TurnOrderFileData& data, QString& error
     loaded.turnToken = static_cast<std::uint64_t>(turnToken);
     // Turn-order v2 adds ProductionKind::OrbitalStation. Version 1 otherwise
     // matches the save-v23 order payload and remains importable.
-    gReadSaveFormatVersion = version >= kGateOverloadOrderFormatVersion ? 144
+    gReadSaveFormatVersion = version >= kGateArrivalOrderFormatVersion ? 145
+        : version >= kGateOverloadOrderFormatVersion ? 144
         : version >= kCountermeasureTurnOrderFormatVersion ? 143
         : version >= kFittingTurnOrderFormatVersion ? 141
         : version >= 64 ? 138 : version >= 63 ? 137 : version >= 62 ? 136 : version >= 61 ? 135 : version >= 60 ? 134 : version >= 59 ? 133 : version >= 58 ? 132 : version >= 57 ? 131 : version >= 56 ? 129 : version >= 55 ? 127 : version >= 54 ? 126 : version >= 53 ? 125 : version >= 52 ? 123 : version >= 51 ? 122 : version >= 50 ? 120 : version >= 49 ? 111 : version >= 48 ? 109 : version >= 47 ? 107 : version >= 46 ? 106 : version >= 45 ? 105 : version >= 44 ? 104 : version >= 43 ? 103 : version >= 42 ? 102 : version >= 41 ? 101 : version >= 40 ? 97 : version >= 39 ? 96 : version >= 38 ? 94 : version >= 37 ? 92 : version >= 36 ? 90 : version >= 35 ? 89 : version >= 34 ? 88 : version >= 33 ? 87 : version >= 32 ? 86 : version >= 31 ? 85 : version >= 30 ? 84 : version >= 29 ? 82 : version >= 28 ? 81 : version >= 27 ? 78 : version >= 26 ? 77 : version >= 25 ? 75 : version >= 24 ? 74 : version >= 23 ? 71 : version >= 22 ? 70 : version >= 21 ? 66 : version >= 20 ? 65 : version >= 19 ? 62 : version >= 18 ? 60 : version >= 17 ? 59 : version >= 16 ? 58 : version >= 15 ? 57 : version >= 14 ? 56 : version >= 13 ? 55 : version >= 12 ? 54 : version >= 11 ? 52 : version == 10 ? 48 : version == 9 ? 45 : version == 8 ? 43 : version == 7 ? 39 : version == 6 ? 35 : version == 5 ? 34 : version == 4 ? 33
@@ -3908,7 +3921,8 @@ bool read_turn_orders(QIODevice& device, TurnOrderFileData& data, QString& error
     readPlayerOrders(stream, loaded.orders);
     readDescriptions(stream, loaded.descriptions);
     if (version == kNetworkDraftOrderFormatVersion || version == kFittingDraftOrderFormatVersion
-        || version == kCountermeasureDraftOrderFormatVersion || version == kGateOverloadDraftOrderFormatVersion) {
+        || version == kCountermeasureDraftOrderFormatVersion || version == kGateOverloadDraftOrderFormatVersion
+        || version == kGateArrivalDraftOrderFormatVersion) {
         quint32 revision{};
         stream >> revision;
         loaded.networkOrdersRevision = revision;

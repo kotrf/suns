@@ -127,12 +127,14 @@ std::optional<RouteProgramGateOption> routeGate(
     return option;
 }
 
-FleetWaypoint stargateWaypoint(const GameState& received, const Fleet& fleet, const RouteProgramGateOption& gate)
+FleetWaypoint stargateWaypoint(
+    const GameState& received, const Fleet& fleet, const RouteProgramGateOption& gate, bool hasArrivalWaypoint)
 {
     FleetArrivalAction action{FleetArrivalActionKind::TransitStargate};
     action.gateSource = gate.source;
     action.gateDestination = gate.destination;
     action.gateAllowOverload = true;
+    action.gateHasArrivalWaypoint = hasArrivalWaypoint;
     return {planetStar(received, gate.source)->position, std::clamp<std::uint8_t>(fleet.warp, 1, kMaxWarp), action};
 }
 
@@ -273,6 +275,13 @@ std::vector<FleetWaypoint> routeLegs(const MoveFleetOrder& route)
     legs.push_back({route.destination, route.warp, route.arrivalAction, route.targetFleet});
     legs.insert(legs.end(), route.queuedWaypoints.begin(), route.queuedWaypoints.end());
     return legs;
+}
+
+bool hasDistinctRouteDestinations(const MoveFleetOrder& route)
+{
+    return std::any_of(route.queuedWaypoints.begin(), route.queuedWaypoints.end(), [&](const FleetWaypoint& waypoint) {
+        return waypoint.targetFleet != route.targetFleet || !same_position(waypoint.destination, route.destination);
+    });
 }
 
 } // namespace
@@ -1116,8 +1125,9 @@ bool MainWindow::appendRouteWaypoint(
             statusBar()->showMessage(gate ? gate->warning : "Select two known owned orbital gates.", 5000);
             return false;
         }
-        leg = stargateWaypoint(received, *fleet, *gate);
-        if (arrivalAction.kind != FleetArrivalActionKind::None) afterJump = FleetWaypoint{destination, leg.warp, arrivalAction};
+        const bool hasArrival = arrivalAction.kind != FleetArrivalActionKind::None;
+        leg = stargateWaypoint(received, *fleet, *gate, hasArrival);
+        if (hasArrival) afterJump = FleetWaypoint{destination, leg.warp, arrivalAction};
     }
     if (route && !routeIsClearIntent(*fleet, *route)) {
         const auto& finalAction = route->queuedWaypoints.empty()
@@ -1202,7 +1212,15 @@ bool MainWindow::moveSelectedFleetRouteProgramLeg(std::size_t index, int directi
     if (index >= legs.size() || target < 0
         || target >= static_cast<std::ptrdiff_t>(legs.size())) return false;
 
-    std::swap(legs[index], legs[static_cast<std::size_t>(target)]);
+    // A manual reorder detaches a split arrival when either row is moved.
+    const auto detach = [&](std::size_t row) {
+        legs[row].arrivalAction.gateHasArrivalWaypoint = false;
+        if (row > 0) legs[row - 1].arrivalAction.gateHasArrivalWaypoint = false;
+    };
+    const auto targetRow = static_cast<std::size_t>(target);
+    detach(index);
+    detach(targetRow);
+    std::swap(legs[index], legs[targetRow]);
     const auto terminal = [](const FleetArrivalAction& action) {
         return terminal_arrival_action(action.kind);
     };
@@ -1352,16 +1370,25 @@ bool MainWindow::setSelectedFleetRouteProgramLegWarp(std::size_t index, std::uin
             return false;
         }
         auto before = std::move(leg);
-        leg = stargateWaypoint(receivedPlayerState(), fleet, *gate);
-        if (before.arrivalAction.kind != FleetArrivalActionKind::None
-            && before.arrivalAction.kind != FleetArrivalActionKind::TransitStargate) {
+        const bool hasArrival = before.arrivalAction.kind != FleetArrivalActionKind::None
+            && before.arrivalAction.kind != FleetArrivalActionKind::TransitStargate;
+        leg = stargateWaypoint(receivedPlayerState(), fleet, *gate, hasArrival);
+        if (hasArrival) {
             legs.insert(legs.begin() + static_cast<std::ptrdiff_t>(index + 1), std::move(before));
         }
     } else {
         if (leg.arrivalAction.gateAllowOverload) {
             const auto exit = fixedRouteExit(receivedPlayerState(), leg);
             if (!exit) return false;
-            leg = FleetWaypoint{*exit, warp, {}};
+            FleetArrivalAction arrival;
+            const auto next = std::next(legs.begin(), static_cast<std::ptrdiff_t>(index + 1));
+            if (leg.arrivalAction.gateHasArrivalWaypoint && next != legs.end() && next->targetFleet == 0
+                && next->arrivalAction.kind != FleetArrivalActionKind::TransitStargate
+                && same_position(next->destination, *exit)) {
+                arrival = std::move(next->arrivalAction);
+                legs.erase(next);
+            }
+            leg = FleetWaypoint{*exit, warp, std::move(arrival)};
         } else {
             if (leg.warp == warp) return true;
             leg.warp = warp;
@@ -1372,6 +1399,7 @@ bool MainWindow::setSelectedFleetRouteProgramLegWarp(std::size_t index, std::uin
     route->arrivalAction = std::move(legs.front().arrivalAction);
     route->targetFleet = legs.front().targetFleet;
     route->queuedWaypoints.assign(std::next(legs.begin()), legs.end());
+    if (route->repeatOrders && !hasDistinctRouteDestinations(*route)) route->repeatOrders = false;
     return stageSelectedFleetRoute(fleet, std::move(*route), "Waypoint speed updated for End Turn");
 }
 
@@ -1385,6 +1413,7 @@ bool MainWindow::removeSelectedFleetRouteProgramLeg(std::size_t index)
     if (!route || routeIsClearIntent(*fleet, *route)) return false;
     auto legs = routeLegs(*route);
     if (index >= legs.size()) return false;
+    if (index > 0) legs[index - 1].arrivalAction.gateHasArrivalWaypoint = false;
     legs.erase(legs.begin() + static_cast<std::ptrdiff_t>(index));
     if (legs.empty()) return clearSelectedFleetRouteProgram();
 
@@ -1393,11 +1422,7 @@ bool MainWindow::removeSelectedFleetRouteProgramLeg(std::size_t index)
     route->arrivalAction = legs.front().arrivalAction;
     route->targetFleet = legs.front().targetFleet;
     route->queuedWaypoints.assign(std::next(legs.begin()), legs.end());
-    if (std::none_of(route->queuedWaypoints.begin(), route->queuedWaypoints.end(),
-            [&](const FleetWaypoint& leg) {
-                return leg.targetFleet != route->targetFleet
-                    || !same_position(leg.destination, route->destination);
-            })) route->repeatOrders = false;
+    if (route->repeatOrders && !hasDistinctRouteDestinations(*route)) route->repeatOrders = false;
     return stageSelectedFleetRoute(*fleet, *route, "Fleet route point removed");
 }
 
@@ -1429,11 +1454,7 @@ bool MainWindow::setSelectedFleetRepeatOrdersForRouteProgram(bool enabled)
             statusBar()->showMessage("Persistent work and other terminal actions cannot be repeated", 3000);
             return false;
         }
-        if (std::none_of(route->queuedWaypoints.begin(), route->queuedWaypoints.end(),
-                [&](const FleetWaypoint& waypoint) {
-                    return route->targetFleet != waypoint.targetFleet
-                        || !same_position(route->destination, waypoint.destination);
-                })) {
+        if (!hasDistinctRouteDestinations(*route)) {
             statusBar()->showMessage("Repeat Orders requires two different destinations", 3000);
             return false;
         }

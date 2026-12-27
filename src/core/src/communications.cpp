@@ -257,10 +257,7 @@ bool route_tasks_valid(const FleetRouteProgram& program)
         if (!std::isfinite(action.reserveFuel) || action.reserveFuel < 0 || action.reserveFuel > 1e12
             || (action.kind != FleetArrivalActionKind::SupplyOutpost && action.reserveFuel != 0)) return false;
         if ((action.kind == FleetArrivalActionKind::EnterWormhole) != (action.wormholeEndpoint != 0)) return false;
-        if (action.kind == FleetArrivalActionKind::TransitStargate) {
-            if (!action.gateSource || !action.gateDestination || action.gateSource == action.gateDestination
-                || (action.gateResonant && action.gateAllowOverload)) return false;
-        } else if (action.gateSource || action.gateDestination || action.gateResonant || action.gateAllowOverload) return false;
+        if (!stargate_action_valid(action)) return false;
         if (target != 0) {
             return action.kind == FleetArrivalActionKind::None
                 || action.kind == FleetArrivalActionKind::MergeWithFleet

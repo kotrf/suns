@@ -40,7 +40,9 @@ leg starts and ends at received owned orbital gates, the Speed selector gains
 **Use Stargate** past Warp 10. Choose it on a new waypoint or on an existing
 route row to schedule the hop. The route table shows the gate and its one-year
 transit. An arrival action becomes a separate waypoint at the receiving
-system. The label follows the original [Stars! speed control](https://github.com/sirgwain/stars-decompile/blob/main/decompiled/all/ship.c#L219).
+system. Switching back to Warp restores that action to the flight leg.
+Moving or deleting either waypoint breaks their association. The label
+follows the original [Stars! speed control](https://github.com/sirgwain/stars-decompile/blob/main/decompiled/all/ship.c#L219).
 
 **Fleet → Transit stargate…** shows the source limits, loaded mass, racial cargo
 rule and confirmed valid destinations. Expedition Stargate orders use this
@@ -67,8 +69,9 @@ damage. The two penalties add together. The gates recheck the loaded fleet
 when the jump executes. A jump that raises hull damage to 100% destroys the
 fleet and its cargo. Otherwise the fleet reaches the receiving gate with
 the added damage before ordinary battle and repair. The turn report records
-the damage or the loss. The transit dialog and scheduled gate steps authored
-through **Add gate step…** enforce the safe limits.
+the damage or the loss. On a delayed link, the last fleet contact stays
+visible until the loss report arrives. The transit dialog and scheduled gate
+steps authored through **Add gate step…** enforce the safe limits.
 
 Turn Messages → Fleet Movement reports completed and rejected transfers through
 normal communications. The report contains an immutable transit cargo snapshot;
@@ -148,6 +151,8 @@ rare-material rules or existing save migration policy are expanded.
 Save v144 and order v70 (v71 for network drafts) distinguish an explicit
 overload from ordinary and resonant gate steps. Legacy gate orders remain
 safe. A packet with no overload flag can use its previous format.
+Save v145 and order v72 (v73 for network drafts) also store the association
+with the arrival waypoint created by the editor.
 
 ## Computer empires
 
