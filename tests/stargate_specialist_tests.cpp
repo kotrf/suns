@@ -369,6 +369,20 @@ void autonomous_gate_routes_use_separate_years_and_real_approach_fuel()
         repeating=TurnProcessor{}.process(repeating,{});
     }
 }
+void repeat_accepts_a_gate_approach_and_distinguishes_duplicate_hops()
+{
+    auto state = network(C::JumpGate);
+    state.stars[1].position = {20, 0};
+    const auto entrance = state.stars[0].position;
+    const auto exit = state.stars[1].position;
+    auto gate = gate_step(1, 2);
+    gate.gateAllowOverload = true;
+    const FleetWaypoint duplicate{entrance, 5, gate};
+    assert(!submit_fleet_route_command(state, 1, 1, entrance, 5, gate, {duplicate}, true));
+    const FleetWaypoint unload{exit, 5, {FleetArrivalActionKind::UnloadAll}};
+    assert(submit_fleet_route_command(state, 1, 1, entrance, 5, gate, {unload}, true));
+}
+
 void gate_route_waits_rechecks_and_never_charges_failed_pulses()
 {
     for(int variant=0;variant<5;++variant) {
@@ -566,6 +580,7 @@ int main()
     explicit_overload_uses_both_limits_and_can_destroy_the_fleet();
     rendezvous_preserves_the_gate_spent_movement_year();
     autonomous_gate_routes_use_separate_years_and_real_approach_fuel();
+    repeat_accepts_a_gate_approach_and_distinguishes_duplicate_hops();
     gate_route_waits_rechecks_and_never_charges_failed_pulses();
     remote_gate_commands_and_stops_wait_for_delivery();
     gate_route_knowledge_and_authoring_do_not_follow_hidden_fittings();

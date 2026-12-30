@@ -277,11 +277,10 @@ std::vector<FleetWaypoint> routeLegs(const MoveFleetOrder& route)
     return legs;
 }
 
-bool hasDistinctRouteDestinations(const MoveFleetOrder& route)
+bool hasDistinctRouteDestinations(const GameState& received, const MoveFleetOrder& route)
 {
-    return std::any_of(route.queuedWaypoints.begin(), route.queuedWaypoints.end(), [&](const FleetWaypoint& waypoint) {
-        return waypoint.targetFleet != route.targetFleet || !same_position(waypoint.destination, route.destination);
-    });
+    return fleet_route_has_distinct_destinations(&received, route.destination, route.arrivalAction,
+        route.targetFleet, route.queuedWaypoints);
 }
 
 } // namespace
@@ -1399,7 +1398,7 @@ bool MainWindow::setSelectedFleetRouteProgramLegWarp(std::size_t index, std::uin
     route->arrivalAction = std::move(legs.front().arrivalAction);
     route->targetFleet = legs.front().targetFleet;
     route->queuedWaypoints.assign(std::next(legs.begin()), legs.end());
-    if (route->repeatOrders && !hasDistinctRouteDestinations(*route)) route->repeatOrders = false;
+    if (route->repeatOrders && !hasDistinctRouteDestinations(receivedPlayerState(), *route)) route->repeatOrders = false;
     return stageSelectedFleetRoute(fleet, std::move(*route), "Waypoint speed updated for End Turn");
 }
 
@@ -1422,7 +1421,7 @@ bool MainWindow::removeSelectedFleetRouteProgramLeg(std::size_t index)
     route->arrivalAction = legs.front().arrivalAction;
     route->targetFleet = legs.front().targetFleet;
     route->queuedWaypoints.assign(std::next(legs.begin()), legs.end());
-    if (route->repeatOrders && !hasDistinctRouteDestinations(*route)) route->repeatOrders = false;
+    if (route->repeatOrders && !hasDistinctRouteDestinations(receivedPlayerState(), *route)) route->repeatOrders = false;
     return stageSelectedFleetRoute(*fleet, *route, "Fleet route point removed");
 }
 
@@ -1454,7 +1453,7 @@ bool MainWindow::setSelectedFleetRepeatOrdersForRouteProgram(bool enabled)
             statusBar()->showMessage("Persistent work and other terminal actions cannot be repeated", 3000);
             return false;
         }
-        if (!hasDistinctRouteDestinations(*route)) {
+        if (!hasDistinctRouteDestinations(receivedPlayerState(), *route)) {
             statusBar()->showMessage("Repeat Orders requires two different destinations", 3000);
             return false;
         }

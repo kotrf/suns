@@ -158,6 +158,38 @@ void use_stargate_at_the_end_of_the_speed_control(MainWindow& window)
     MainWindowTestAccess::hideDestinationGate(window, true);
     assert(speed->maximum() == kMaxWarp);
 }
+
+void stargate_speed_keeps_the_return_trip_repeating(MainWindow& window)
+{
+    MainWindowTestAccess::install(window, true);
+    MainWindowTestAccess::setJumpDistance(window, 20);
+    assert(window.appendSelectedStarWaypoint(5, {}));
+    MainWindowTestAccess::star(window, 1);
+    assert(window.appendSelectedStarWaypoint(5, {}));
+    assert(window.setSelectedFleetRepeatOrdersForRouteProgram(true));
+    assert(window.setSelectedFleetRouteProgramLegWarp(0, kRouteStargateSpeed));
+    assert(window.selectedFleetRepeatOrdersForRouteProgram());
+    assert(window.setSelectedFleetRepeatOrdersForRouteProgram(false));
+    assert(window.setSelectedFleetRepeatOrdersForRouteProgram(true));
+
+    auto state = MainWindowTestAccess::snapshot(window);
+    const TurnOrderFileData packet{1, state.turn, 1, {1, MainWindowTestAccess::orders(window)}, {"Repeat gate route"}};
+    TurnOrderFileData loaded;
+    QString error;
+    QBuffer data;
+    assert(data.open(QIODevice::ReadWrite) && write_turn_orders(data, packet, error));
+    assert(data.seek(0) && read_turn_orders(data, loaded, error));
+    std::vector<PlayerOrders> orders{loaded.orders};
+    for (int year = 0; year < 4; ++year) {
+        state = TurnProcessor{}.process(state, orders);
+        orders.clear();
+        assert(state.fleets.front().repeatOrders);
+        assert(state.fleets.front().position == state.stars[year % 2 == 0 ? 1 : 0].position);
+    }
+
+    assert(window.removeSelectedFleetRouteProgramLeg(1));
+    assert(!window.selectedFleetRepeatOrdersForRouteProgram());
+}
 }
 int main(int argc, char** argv)
 {
@@ -236,6 +268,7 @@ int main(int argc, char** argv)
         const auto resolved=TurnProcessor{}.process(MainWindowTestAccess::snapshot(window),
             {PlayerOrders{1,MainWindowTestAccess::orders(window)}});
         assert((resolved.fleets[0].position==Position{5000,0}));
+        assert(resolved.fleets[0].repeatOrders==repeat);
         if(!middle && !repeat) assert(!resolved.fleets[0].destination);
     }
     MainWindowTestAccess::install(window,true); MainWindowTestAccess::remote(window);
@@ -302,4 +335,5 @@ int main(int argc, char** argv)
     MainWindowTestAccess::transit(window);
     assert(MainWindowTestAccess::orders(window).empty());
     use_stargate_at_the_end_of_the_speed_control(window);
+    stargate_speed_keeps_the_return_trip_repeating(window);
 }
