@@ -93,6 +93,11 @@ void transfer_fleet_report_outbox(GameState&, PlayerId, FleetId source, FleetId 
 [[nodiscard]] Fleet fleet_player_view(const GameState& state, const Fleet& fleet);
 [[nodiscard]] const SentFleetProgram* unconfirmed_fleet_program(const GameState&, const Fleet& reported);
 [[nodiscard]] std::vector<Fleet> missing_fleet_contacts(const GameState&, PlayerId);
+// A gate leg can add a distinct exit to a route even when its approach matches
+// another waypoint. Packet readers defer unresolved exits to route submission.
+[[nodiscard]] bool fleet_route_has_distinct_destinations(const GameState* map,
+    Position first, const FleetArrivalAction& firstAction, FleetId firstTarget,
+    const std::vector<FleetWaypoint>& remaining);
 [[nodiscard]] bool fleet_route_tasks_valid(const FleetRouteProgram&);
 
 // Queue a route replacement for physical delivery. A zero-delay command is

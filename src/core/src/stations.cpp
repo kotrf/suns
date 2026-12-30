@@ -194,9 +194,37 @@ bool stargate_cargo_allowed(const GameState& s, const Fleet& fleet)
     return player && (player->race.primaryTrait == PrimaryRaceTrait::StargateSpecialist
         || (!fleet.colonists && mineral_cargo_mass(fleet.minerals) <= 0.000001 && !fleet.xenocrystal));
 }
-std::string stargate_transfer_error(const GameState& s, PlayerId owner, FleetId fleetId,
-    PlanetId source, PlanetId destination, bool resonant, bool onboard)
+double StargateLoad::overload_damage() const
 {
+    const auto excess = [](double actual, double limit) {
+        return limit > 0 ? std::max(0.0, actual / limit - 1) : 0.0;
+    };
+    return std::min(100.0, 25 * (excess(massKt, maximumMassKt) + excess(distanceLy, rangeLy)));
+}
+
+std::optional<StargateLoad> stargate_load(const GameState& state, const Fleet& fleet, PlanetId source, PlanetId destination)
+{
+    if (!source || !destination || source == destination || !stargate_station_available(state, fleet.owner, source)
+        || !stargate_station_available(state, fleet.owner, destination)) return {};
+    const auto* start = find_star(state, find_planet(state, source)->star);
+    const auto* finish = find_star(state, find_planet(state, destination)->star);
+    if (!start || !finish) return {};
+    const auto* from = station_stargate(*find_orbital_station_at_planet(state, source));
+    const auto* to = station_stargate(*find_orbital_station_at_planet(state, destination));
+    const auto limit = [](double a, double b) {
+        return a == 0 ? b : b == 0 ? a : std::min(a, b);
+    };
+    const auto mass = fleet_gross_mass(state, fleet);
+    const auto distance = distance_between(start->position, finish->position);
+    if (!std::isfinite(mass) || !std::isfinite(distance)) return {};
+    return StargateLoad{mass, limit(from->maximumMassKt, to->maximumMassKt),
+        distance, limit(from->rangeLy, to->rangeLy)};
+}
+
+std::string stargate_transfer_error(const GameState& s, PlayerId owner, FleetId fleetId,
+    PlanetId source, PlanetId destination, bool resonant, bool onboard, bool allowOverload)
+{
+    if (allowOverload && (resonant || !onboard)) return "Overloaded transit requires an ordinary onboard gate step.";
     if (!source || !destination || source == destination
         || !stargate_station_available(s, owner, source)
         || !stargate_station_available(s, owner, destination))
@@ -221,21 +249,16 @@ std::string stargate_transfer_error(const GameState& s, PlayerId owner, FleetId 
     if (!onboard && (!fleet->pendingCommands.empty() || !fleet_has_instant_link(s, *fleet)))
         return "A live command link and no commands in transit are required.";
     if (fleet->lastMovedTurn > s.turn) return "A gate hop requires a separate movement year.";
-    if (fleet->damagePercent >= 100) return "An immobilized fleet cannot transit.";
+    if (!std::isfinite(fleet->damagePercent) || fleet->damagePercent >= 100) return "An immobilized fleet cannot transit.";
     if (!stargate_cargo_allowed(s, *fleet))
         return "Generalist gates cannot transport cargo or colonists.";
-    const auto* from = station_stargate(*find_orbital_station_at_planet(s, source));
-    const auto* to = station_stargate(*find_orbital_station_at_planet(s, destination));
-    const auto mass = fleet_gross_mass(s, *fleet);
-    const auto distance = distance_between(start->position, finish->position);
-    bool extendedRangeNeeded = false;
-    for (const auto* gate : {from, to}) {
-        if (!std::isfinite(mass) || (gate->maximumMassKt > 0 && mass > gate->maximumMassKt))
-            return "Loaded gross fleet mass exceeds an endpoint's limit.";
-        extendedRangeNeeded |= gate->rangeLy > 0 && distance > gate->rangeLy;
-        if (!std::isfinite(distance) || (gate->rangeLy > 0 && distance > gate->rangeLy * (resonant ? 2 : 1)))
-            return "Distance exceeds an endpoint's range.";
-    }
+    const auto load = stargate_load(s, *fleet, source, destination);
+    if (!load) return "Invalid fleet mass or gate distance.";
+    if (!allowOverload && load->maximumMassKt > 0 && load->massKt > load->maximumMassKt)
+        return "Loaded gross fleet mass exceeds an endpoint's limit.";
+    const bool extendedRangeNeeded = load->rangeLy > 0 && load->distanceLy > load->rangeLy;
+    if (!allowOverload && load->rangeLy > 0 && load->distanceLy > load->rangeLy * (resonant ? 2 : 1))
+        return "Distance exceeds an endpoint's range.";
     if (resonant) {
         if (!extendedRangeNeeded) return "Ordinary gate range suffices; no resonance is needed.";
         if (!resonant_gate_technology_available(s, owner))
@@ -251,9 +274,9 @@ bool stargate_transfer_valid(const GameState& s, PlayerId owner, FleetId fleetId
     return stargate_transfer_error(s, owner, fleetId, source, destination, resonant).empty();
 }
 bool transfer_fleet_through_stargate(GameState& s, PlayerId owner, FleetId fleetId,
-    PlanetId source, PlanetId destination, bool resonant, bool onboard, OrbitalDepotRefueling* depotFuel)
+    PlanetId source, PlanetId destination, bool resonant, bool onboard, OrbitalDepotRefueling* depotFuel, bool allowOverload)
 {
-    if (!stargate_transfer_error(s, owner, fleetId, source, destination, resonant, onboard).empty()) return false;
+    if (!stargate_transfer_error(s, owner, fleetId, source, destination, resonant, onboard, allowOverload).empty()) return false;
     if (resonant) {
         auto& colony = *std::find_if(s.planets.begin(), s.planets.end(),
             [=](const Planet& candidate) { return candidate.id == source; });
@@ -264,6 +287,14 @@ bool transfer_fleet_through_stargate(GameState& s, PlayerId owner, FleetId fleet
     const auto* star = find_star(s, p->star);
     auto fleet = std::find_if(s.fleets.begin(), s.fleets.end(),
         [=](const Fleet& candidate) { return candidate.id == fleetId && candidate.owner == owner; });
+    // Sample mass before depot service using the same load as the transit check.
+    if (allowOverload) {
+        const auto penalty = stargate_load(s, *fleet, source, destination)->overload_damage();
+        fleet->damagePercent = std::min(100.0, fleet->damagePercent + penalty);
+        // An accepted overload can be fatal before the receiving gate. The
+        // onboard route resolver reports the loss and consumes the fleet.
+        if (fleet->damagePercent >= 100) return true;
+    }
     if (depotFuel) depotFuel->refuel(s, source, *fleet);
     fleet->lastMovedTurn = s.turn + 1;
     fleet->position = star->position;

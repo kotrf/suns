@@ -246,7 +246,7 @@ std::optional<FleetArrivalAction> active_arrival_action(FleetArrivalAction actio
         : std::optional<FleetArrivalAction>{action};
 }
 
-bool route_tasks_valid(const FleetRouteProgram& program)
+bool route_tasks_valid(const FleetRouteProgram& program, const GameState* map)
 {
     const auto targetActionValid = [](FleetId target, const FleetArrivalAction& action) {
         if (action.colonyPlan && (action.kind != FleetArrivalActionKind::Colonize
@@ -257,9 +257,7 @@ bool route_tasks_valid(const FleetRouteProgram& program)
         if (!std::isfinite(action.reserveFuel) || action.reserveFuel < 0 || action.reserveFuel > 1e12
             || (action.kind != FleetArrivalActionKind::SupplyOutpost && action.reserveFuel != 0)) return false;
         if ((action.kind == FleetArrivalActionKind::EnterWormhole) != (action.wormholeEndpoint != 0)) return false;
-        if (action.kind == FleetArrivalActionKind::TransitStargate) {
-            if (!action.gateSource || !action.gateDestination || action.gateSource == action.gateDestination) return false;
-        } else if (action.gateSource || action.gateDestination || action.gateResonant) return false;
+        if (!stargate_action_valid(action)) return false;
         if (target != 0) {
             return action.kind == FleetArrivalActionKind::None
                 || action.kind == FleetArrivalActionKind::MergeWithFleet
@@ -288,13 +286,8 @@ bool route_tasks_valid(const FleetRouteProgram& program)
                 [&](const FleetWaypoint& waypoint) { return incompatible(waypoint.arrivalAction); })) {
             return false;
         }
-        const auto distinctDestination = std::any_of(
-            program.queuedWaypoints.begin(), program.queuedWaypoints.end(),
-            [&](const FleetWaypoint& waypoint) {
-                return program.targetFleet != waypoint.targetFleet
-                    || !same_position(program.destination, waypoint.destination);
-            });
-        if (!distinctDestination) return false;
+        if (!fleet_route_has_distinct_destinations(map, program.destination, program.arrivalAction,
+                program.targetFleet, program.queuedWaypoints)) return false;
     }
     return true;
 }
@@ -364,7 +357,8 @@ bool apply_route_program(GameState& state, Fleet& fleet, const FleetRouteProgram
         fleet.targetFleet = 0;
         return true;
     }
-    if (fleet.outpost != OutpostKind::None || !route_tasks_valid(program) || !route_work_equipment_valid(state, fleet, program)) return false;
+    if (fleet.outpost != OutpostKind::None || !route_tasks_valid(program, &state)
+        || !route_work_equipment_valid(state, fleet, program)) return false;
     const auto requestedWarp = program.warp == 0 ? fleet.warp : program.warp;
     if (!fleet_warp_valid(state, fleet, requestedWarp)) return false;
     if (std::any_of(program.queuedWaypoints.begin(), program.queuedWaypoints.end(),
@@ -579,7 +573,26 @@ CommunicationQueryScope::~CommunicationQueryScope()
 
 bool fleet_route_tasks_valid(const FleetRouteProgram& program)
 {
-    return route_tasks_valid(program);
+    return route_tasks_valid(program, nullptr);
+}
+
+bool fleet_route_has_distinct_destinations(const GameState* map, Position first,
+    const FleetArrivalAction& firstAction, FleetId firstTarget, const std::vector<FleetWaypoint>& remaining)
+{
+    const auto endpoint = [map](Position position, const FleetArrivalAction& action) -> std::optional<Position> {
+        if (action.kind != FleetArrivalActionKind::TransitStargate) return position;
+        const auto* planet = map ? find_planet(*map, action.gateDestination) : nullptr;
+        const auto* star = planet ? find_star(*map, planet->star) : nullptr;
+        if (star) return star->position;
+        return std::nullopt;
+    };
+    const auto firstEndpoint = endpoint(first, firstAction);
+    return std::any_of(remaining.begin(), remaining.end(), [&](const FleetWaypoint& waypoint) {
+        // A repeating route can fly back to an entrance after working at its exit.
+        if (firstTarget != waypoint.targetFleet || !same_position(first, waypoint.destination)) return true;
+        const auto nextEndpoint = endpoint(waypoint.destination, waypoint.arrivalAction);
+        return !firstEndpoint || !nextEndpoint || !same_position(*firstEndpoint, *nextEndpoint);
+    });
 }
 
 namespace {
@@ -965,7 +978,7 @@ bool submit_fleet_route_command(
 {
     FleetRouteProgram program{
         destination, warp, arrivalAction, queuedWaypoints, false, repeatOrders, targetFleet};
-    if (!route_tasks_valid(program)) return false;
+    if (!route_tasks_valid(program, &state)) return false;
     std::uint64_t sequence{};
     if (recordSenderIntent) {
         auto sent = program;

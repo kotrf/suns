@@ -56,11 +56,17 @@ struct StargateSpec {
 [[nodiscard]] const StargateSpec* station_stargate(const OrbitalStation&);
 [[nodiscard]] bool stargate_component_available(const GameState&, PlayerId, ShipComponentType);
 [[nodiscard]] bool stargate_cargo_allowed(const GameState&, const Fleet&);
+struct StargateLoad {
+    double massKt{}, maximumMassKt{}, distanceLy{}, rangeLy{}; // Zero limits are unlimited.
+    [[nodiscard]] double overload_damage() const;
+};
+[[nodiscard]] std::optional<StargateLoad> stargate_load(
+    const GameState&, const Fleet&, PlanetId source, PlanetId destination);
 // onboard skips only the idle/live-link authoring checks for a delivered route
 // step. Physical gates, position, annual movement, mass, cargo and payment still apply.
 [[nodiscard]] std::string stargate_transfer_error(
     const GameState&, PlayerId, FleetId, PlanetId source, PlanetId destination, bool resonant = false,
-    bool onboard = false);
+    bool onboard = false, bool allowOverload = false);
 [[nodiscard]] const StationHullSpec& station_hull_spec(OrbitalStationHullType);
 [[nodiscard]] std::span<const StationHullSpec> station_hulls();
 [[nodiscard]] bool station_hull_at_least(OrbitalStationHullType, OrbitalStationHullType minimum);
@@ -71,7 +77,7 @@ struct StargateSpec {
     const GameState&, PlayerId, FleetId, PlanetId source, PlanetId destination, bool resonant = false);
 bool transfer_fleet_through_stargate(
     GameState&, PlayerId, FleetId, PlanetId source, PlanetId destination, bool resonant = false,
-    bool onboard = false, OrbitalDepotRefueling* depotFuel = nullptr);
+    bool onboard = false, OrbitalDepotRefueling* depotFuel = nullptr, bool allowOverload = false);
 struct GateFleetOrder;
 // On a PlayerView plus earlier pending orders, reserve only received supplies.
 bool preview_stargate_transfer(GameState&, PlayerId, const GateFleetOrder&, OrbitalDepotRefueling* depotFuel = nullptr);

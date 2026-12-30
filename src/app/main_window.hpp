@@ -46,6 +46,15 @@ namespace suns {
 class ShipDesignerDialog;
 class TechnologyCatalogDialog;
 
+// Display-only selector value. Orders still use Warp 1–10 and a gate action.
+inline constexpr std::uint8_t kRouteStargateSpeed = kMaxWarp + 1;
+
+struct RouteProgramGateOption {
+    PlanetId source{}, destination{};
+    QString warning;
+    bool blocked{};
+};
+
 struct RouteProgramDisplayRow {
     QString destination;
     QString arrivalAction;
@@ -56,6 +65,7 @@ struct RouteProgramDisplayRow {
     QString fuel;
     QString fuelTooltip;
     std::optional<double> nominalFuelCost;
+    bool stargate{};
 };
 
 struct RouteProgramTargetOption {
@@ -79,6 +89,8 @@ public:
     [[nodiscard]] std::uint8_t selectedFleetMaxWarpForRouteProgram() const;
     [[nodiscard]] std::uint8_t selectedFleetSuggestedWarpForRouteProgram() const;
     [[nodiscard]] double selectedFleetOverdriveDamageForRouteProgram(std::uint8_t warp) const;
+    [[nodiscard]] std::optional<RouteProgramGateOption> selectedFleetGateOptionForRouteProgram(
+        std::optional<std::size_t> leg = {}, std::optional<Position> draftCoordinates = {}) const;
     [[nodiscard]] bool selectedFleetRepeatOrdersForRouteProgram() const;
     [[nodiscard]] QString selectedFleetRouteWorkStatus() const;
     [[nodiscard]] QString selectedFleetRouteProgramEstimate() const;

@@ -259,6 +259,90 @@ FleetArrivalAction gate_step(PlanetId source, PlanetId destination, bool resonan
     action.gateSource=source; action.gateDestination=destination; action.gateResonant=resonant;
     return action;
 }
+void explicit_overload_uses_both_limits_and_can_destroy_the_fleet()
+{
+    auto state = network(C::InfinityStargate);
+    state.orbitalStations[0].components = {C::JumpGate};
+    state.orbitalStations[1].modules.clear(); // Measure transit damage before any destination shipyard repairs.
+    state.stars[1].position = {200, 0};
+    auto& fleet = state.fleets.front();
+    const auto singleMass = fleet_gross_mass(state, fleet);
+    fleet.ships = {{fleet.design, static_cast<std::uint32_t>(std::ceil(500 / singleMass))}};
+    const auto load = stargate_load(state, fleet, 1, 2);
+    assert(load && load->distanceLy == 200 && load->rangeLy == 160
+        && load->maximumMassKt == 450 && load->massKt > 450);
+    const auto damage = 25 * (load->massKt / 450 - 1 + 200.0 / 160 - 1);
+    assert(std::abs(load->overload_damage() - damage) < 1e-8);
+
+    auto action = gate_step(1, 2);
+    const auto run = [&](const GameState& start) {
+        return TurnProcessor{}.process_with_events(start, {{1, {MoveFleetOrder{fleet.id, {0, 0}, 5, action}}}});
+    };
+    const auto waiting = run(state);
+    assert(waiting.state.fleets.front().position == fleet.position && waiting.state.fleets.front().damagePercent == 0);
+    action.gateAllowOverload = true;
+    const auto jumped = run(state);
+    const auto& arrived = jumped.state.fleets.front();
+    assert(arrived.position == state.stars[1].position && arrived.fuel == fleet.fuel);
+    assert(std::abs(arrived.damagePercent - damage) < 1e-8);
+    assert(arrived.lastMovedTurn == jumped.state.turn && fleet_ship_count(arrived, fleet.design) == fleet_ship_count(fleet));
+
+    auto destroyedGate = state;
+    destroyedGate.orbitalStations.back().components.clear();
+    const auto rejected = run(destroyedGate);
+    assert(rejected.state.fleets.front().position == fleet.position
+        && rejected.state.fleets.front().arrivalAction->gateAllowOverload);
+
+    auto lethal = state;
+    lethal.stars[1].position = {800, 0};
+    const auto lost = run(lethal);
+    assert(lost.state.fleets.empty());
+    assert(std::any_of(lost.events.begin(), lost.events.end(), [&](const auto& event) {
+        return event.fleet == fleet.id && event.kind == GameEventKind::StargateTransitFailed
+            && event.quantity < 0 && event.severity == GameEventSeverity::Critical;
+    }));
+}
+
+void remote_overload_loss_stays_unknown_until_the_report_arrives()
+{
+    auto state = network(C::JumpGate);
+    state.stars[1].position = {800, 0};
+    auto& fleet = state.fleets.front();
+    fleet.position = state.stars[1].position;
+    fleet.destination = fleet.position;
+    fleet.arrivalAction = gate_step(2, 1);
+    fleet.arrivalAction->gateAllowOverload = true;
+    fleet.telemetry.position = fleet.position;
+    fleet.telemetry.destination = fleet.destination;
+    fleet.telemetry.arrivalAction = fleet.arrivalAction;
+    fleet.telemetry.ships = fleet.ships;
+    const auto fleetId = fleet.id;
+    const auto reportedLoss = [&](const TurnResult& result) {
+        return std::any_of(result.events.begin(), result.events.end(), [&](const auto& event) {
+            return event.fleet == fleetId && event.kind == GameEventKind::StargateTransitFailed
+                && event.quantity < 0 && event.severity == GameEventSeverity::Critical;
+        });
+    };
+
+    auto result = TurnProcessor{}.process_with_events(state, {});
+    assert(result.state.fleets.empty());
+    const auto& reports = result.state.players.front().pendingPlayerReports;
+    const auto report = std::find_if(reports.begin(), reports.end(), [&](const auto& entry) {
+        return entry.fleet == fleetId && entry.kind == PlayerReportKind::StargateTransitFailed;
+    });
+    assert(report != reports.end() && report->deliveryTurn > result.state.turn && report->deliveryTurn < state.turn + 30);
+    const auto due = report->deliveryTurn;
+    while (result.state.turn < due) {
+        assert(!reportedLoss(result));
+        const auto known = make_player_view(result.state, 1).state;
+        assert(known.fleets.size() == 1 && known.fleets.front().id == fleetId);
+        assert(known.fleets.front().position == fleet.position && known.fleets.front().damagePercent == fleet.telemetry.damagePercent);
+        result = TurnProcessor{}.process_with_events(result.state, {});
+    }
+    assert(reportedLoss(result) && result.state.pendingFleetLossContacts.empty());
+    assert(make_player_view(result.state, 1).state.fleets.empty());
+}
+
 void autonomous_gate_routes_use_separate_years_and_real_approach_fuel()
 {
     auto s=network(); const auto fuel=s.fleets[0].fuel;
@@ -285,6 +369,20 @@ void autonomous_gate_routes_use_separate_years_and_real_approach_fuel()
         repeating=TurnProcessor{}.process(repeating,{});
     }
 }
+void repeat_accepts_a_gate_approach_and_distinguishes_duplicate_hops()
+{
+    auto state = network(C::JumpGate);
+    state.stars[1].position = {20, 0};
+    const auto entrance = state.stars[0].position;
+    const auto exit = state.stars[1].position;
+    auto gate = gate_step(1, 2);
+    gate.gateAllowOverload = true;
+    const FleetWaypoint duplicate{entrance, 5, gate};
+    assert(!submit_fleet_route_command(state, 1, 1, entrance, 5, gate, {duplicate}, true));
+    const FleetWaypoint unload{exit, 5, {FleetArrivalActionKind::UnloadAll}};
+    assert(submit_fleet_route_command(state, 1, 1, entrance, 5, gate, {unload}, true));
+}
+
 void gate_route_waits_rechecks_and_never_charges_failed_pulses()
 {
     for(int variant=0;variant<5;++variant) {
@@ -478,8 +576,11 @@ void rendezvous_preserves_the_gate_spent_movement_year()
 }
 int main()
 {
+    remote_overload_loss_stays_unknown_until_the_report_arrives();
+    explicit_overload_uses_both_limits_and_can_destroy_the_fleet();
     rendezvous_preserves_the_gate_spent_movement_year();
     autonomous_gate_routes_use_separate_years_and_real_approach_fuel();
+    repeat_accepts_a_gate_approach_and_distinguishes_duplicate_hops();
     gate_route_waits_rechecks_and_never_charges_failed_pulses();
     remote_gate_commands_and_stops_wait_for_delivery();
     gate_route_knowledge_and_authoring_do_not_follow_hidden_fittings();

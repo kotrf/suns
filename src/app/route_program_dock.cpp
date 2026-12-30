@@ -73,6 +73,23 @@ public:
         updateAppearance();
     }
 
+    void setGateAvailable(bool available, int conventionalWarp)
+    {
+        const int limit = available ? kRouteStargateSpeed : kMaxWarp;
+        if (limit == maximum()) return;
+        const QSignalBlocker blocked(this);
+        const auto previous = value();
+        setMaximum(limit);
+        setValue(previous > limit ? conventionalWarp : previous);
+        updateAppearance();
+    }
+
+    void setGateWarning(const QString& warning)
+    {
+        gateWarning_ = warning;
+        updateAppearance();
+    }
+
 protected:
     void mousePressEvent(QMouseEvent* event) override
     {
@@ -80,14 +97,15 @@ protected:
             QProgressBar::mousePressEvent(event);
             return;
         }
-        const auto width = std::max(1, contentsRect().width());
-        const auto fraction = std::clamp(
-            (event->position().x() - contentsRect().left()) / static_cast<double>(width),
-            0.0, 1.0);
-        setValue(std::clamp(
-            minimum() + static_cast<int>(std::lround(fraction * (maximum() - minimum()))),
-            minimum(), maximum()));
         event->accept();
+    }
+
+    void mouseReleaseEvent(QMouseEvent* event) override
+    {
+        if (isEnabled() && event->button() == Qt::LeftButton) {
+            selectAt(event->position().x());
+            event->accept();
+        } else QProgressBar::mouseReleaseEvent(event);
     }
 
     void keyPressEvent(QKeyEvent* event) override
@@ -104,27 +122,46 @@ protected:
     }
 
 private:
+    void selectAt(double x)
+    {
+        const auto width = std::max(1, contentsRect().width());
+        const auto fraction = std::clamp(
+            (x - contentsRect().left()) / static_cast<double>(width), 0.0, 1.0);
+        setValue(std::clamp(
+            minimum() + static_cast<int>(std::lround(fraction * (maximum() - minimum()))),
+            minimum(), maximum()));
+    }
+
     void updateAppearance()
     {
-        const bool unsafe = damageRate_ > 1e-8;
+        const bool gate = value() == kRouteStargateSpeed;
+        const bool unsafe = gate ? !gateWarning_.isEmpty() : damageRate_ > 1e-8;
         if (property("unsafe").toBool() != unsafe) {
             setProperty("unsafe", unsafe);
             style()->unpolish(this);
             style()->polish(this);
         }
+        if (gate) {
+            setFormat("Use Stargate");
+            setToolTip(unsafe ? gateWarning_ : QString("One movement year. Overload can damage the fleet."));
+            return;
+        }
         const auto damageText=damageRate_<0.01 ? QString("<0.01") : QString::number(damageRate_,'f',2);
         setFormat(unsafe
             ? QString("W%1 • +%2% damage/turn").arg(value()).arg(damageText)
             : QString("W%1 • base W%2").arg(value()).arg(safeWarp_));
-        setToolTip(unsafe
+        auto tooltip = unsafe
             ? QString("Hull risk at the reported position: base rating W%1, selected W%2. Conditions along the route can change the risk.")
                   .arg(safeWarp_).arg(value())
             : QString("Selected W%1; base rating W%2. No local risk in received profiles. Conditions along the route can change the risk.")
-                  .arg(value()).arg(safeWarp_));
+                  .arg(value()).arg(safeWarp_);
+        if (maximum() == kRouteStargateSpeed) tooltip += "\nMove past Warp 10 to use the stargate.";
+        setToolTip(tooltip);
     }
 
     int safeWarp_{1};
     double damageRate_{};
+    QString gateWarning_;
 };
 
 void drawRouteOverlay(MainWindow& window, std::optional<Position> coordinateDraft = std::nullopt)
@@ -207,7 +244,8 @@ void attachRouteProgramDock(MainWindow& window)
 
     const auto helpText = QString(
         "Select the fleet to program, click New waypoint, then click any point, star or another fleet on the map. "
-        "Choose Warp and an arrival action, then add the waypoint. Esc cancels map-target mode. "
+        "Choose speed and an arrival action, then add the waypoint. Use Stargate is the last speed when both orbits have owned gates. "
+        "Check the overload warning before committing a jump. Esc cancels map-target mode. "
         "For a faster order, right-click a star or fleet to append it immediately with the current settings. "
         "Selecting a system lists it and all visible orbiting fleets in Destination; enemies are red.\n\n"
         "Select a route row to change that leg's Warp. New waypoint leaves editing and starts map picking. "
@@ -255,7 +293,7 @@ void attachRouteProgramDock(MainWindow& window)
     auto* routeTree = new QTreeWidget(routeGroup);
     routeTree->setObjectName("routeProgramQueue");
     routeTree->setColumnCount(5);
-    routeTree->setHeaderLabels({"#", "Destination", "Warp", "ETA ≈", "Fuel ≈"});
+    routeTree->setHeaderLabels({"#", "Destination", "Speed", "ETA ≈", "Fuel ≈"});
     routeTree->headerItem()->setToolTip(3, "Nominal travel years: distance / Warp², rounded up per leg. Actual timing resolves on End Turn.");
     routeTree->headerItem()->setToolTip(4, "Approximate fuel cost in mg per leg, at its Warp and the current received/planned cargo. Assumes open space; actual costs resolve on End Turn.");
     routeTree->setRootIsDecorated(false);
@@ -317,11 +355,6 @@ void attachRouteProgramDock(MainWindow& window)
     waypointLayout->setSpacing(3);
 
     auto* warpSelector = new WarpSelector(waypointGroup);
-    QObject::connect(warpSelector, &QProgressBar::valueChanged, panel,
-        [&window, warpSelector](int warp) {
-            warpSelector->setDamageRate(window.selectedFleetOverdriveDamageForRouteProgram(
-                static_cast<std::uint8_t>(warp)));
-        });
     warpSelector->setStyleSheet(R"(
         QProgressBar#routeWarpSelector {
             color: #eef6ff;
@@ -433,7 +466,13 @@ void attachRouteProgramDock(MainWindow& window)
     form->setVerticalSpacing(3);
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     form->addRow("Destination", destinationCombo);
-    form->addRow("Warp", warpRow);
+    form->addRow("Speed", warpRow);
+    auto* gateWarning = new QLabel(waypointGroup);
+    gateWarning->setObjectName("routeGateWarning");
+    gateWarning->setWordWrap(true);
+    gateWarning->setStyleSheet("color: #ff9f85");
+    gateWarning->hide();
+    form->addRow(gateWarning);
     form->addRow("On arrival", actionCombo);
     auto* colonyPlan = new ColonyPlanCombo(waypointGroup,
         [&window](const auto& value) { return window.colonyPlanApplicableForOrders(value); });
@@ -644,6 +683,41 @@ void attachRouteProgramDock(MainWindow& window)
         int draftWarp{1};
     };
     const auto editor = std::make_shared<EditorState>();
+    const auto selectedRouteIndex = [&window, routeTree]() -> std::optional<std::size_t> {
+        if (routeTree->property("fleetId").toUInt() != window.selectedFleetForRouteProgram()) return {};
+        const auto selected = routeTree->selectedItems();
+        if (selected.isEmpty()) return {};
+        const auto row = routeTree->indexOfTopLevelItem(selected.front());
+        return row >= 0 ? std::optional{static_cast<std::size_t>(row)} : std::nullopt;
+    };
+    const auto refreshSpeed = [=, &window] {
+        const auto row = editor->editingLeg ? selectedRouteIndex() : std::nullopt;
+        const auto action = row ? window.selectedFleetRouteProgramLegAction(*row) : std::nullopt;
+        const bool gateStep = action && action->gateAllowOverload;
+        const auto targetType = targetTypeCombo->currentData().toInt();
+        const bool fleetTarget = targetType == 1 || targetType == 2;
+        std::optional<RouteProgramGateOption> gate;
+        if (row || (!editor->editingLeg && (targetType == 0 || (targetType == 3 && *coordinateTarget))))
+            gate = window.selectedFleetGateOptionForRouteProgram(row, targetType == 3 ? *coordinateTarget : std::nullopt);
+        warpSelector->setGateAvailable(gate.has_value() || gateStep, window.selectedFleetSuggestedWarpForRouteProgram());
+        const bool useGate = warpSelector->value() == kRouteStargateSpeed;
+        auto warning = gate ? gate->warning : QString("The planned jump needs two received owned gates.");
+        if (gateStep && gate && gate->blocked) warning += " The route will wait at the gate.";
+        if (!useGate) warning.clear();
+        warpSelector->setGateWarning(warning);
+        gateWarning->setText(warning);
+        gateWarning->setVisible(!warning.isEmpty());
+        const auto maxWarp = window.selectedFleetMaxWarpForRouteProgram();
+        const bool canMove = window.selectedFleetForRouteProgram() != 0 && maxWarp > 0;
+        warpSelector->setSafeWarp(maxWarp);
+        warpSelector->setDamageRate(useGate ? 0 : window.selectedFleetOverdriveDamageForRouteProgram(
+            static_cast<std::uint8_t>(warpSelector->value())));
+        warpSelector->setEnabled(canMove);
+        appendButton->setEnabled(canMove && !editor->editingLeg && destinationCombo->currentIndex() >= 0
+            && (!fleetTarget || targetFleetCombo->currentIndex() >= 0) && (!useGate || (gate && !gate->blocked)));
+        alternativesButton->setEnabled(canMove && !useGate);
+    };
+    QObject::connect(destinationCombo, &QComboBox::currentIndexChanged, panel, refreshSpeed);
     const auto syncEditor = [=, &window](bool resetDrafts) {
         colonyPlan->setTemplates(window.colonyTemplatesForOrders());
         const auto fleet = window.selectedFleetForRouteProgram();
@@ -723,6 +797,8 @@ void attachRouteProgramDock(MainWindow& window)
                     static_cast<quint32>(target));
             }
             targetFleetCombo->setCurrentIndex(targetFleetCombo->findData(static_cast<quint32>(draft.targetFleet)));
+            if (draft.warp == kRouteStargateSpeed)
+                warpSelector->setGateAvailable(true, window.selectedFleetSuggestedWarpForRouteProgram());
             warpSelector->setValue(draft.warp);
             editor->draftWarp = draft.warp;
             editor->fleet = fleet;
@@ -764,22 +840,16 @@ void attachRouteProgramDock(MainWindow& window)
             cargoCombo->setEnabled(false);
             reserveSpin->setEnabled(false);
         }
-        const auto maxWarp = window.selectedFleetMaxWarpForRouteProgram();
-        warpSelector->setSafeWarp(maxWarp);
-        warpSelector->setDamageRate(window.selectedFleetOverdriveDamageForRouteProgram(
-            static_cast<std::uint8_t>(warpSelector->value())));
-        warpSelector->setEnabled(fleet != 0 && maxWarp > 0);
-        appendButton->setEnabled(fleet != 0 && maxWarp > 0
-            && destinationCombo->currentIndex() >= 0
-            && (!fleetTarget || targetFleetCombo->currentIndex() >= 0));
         if (editor->editingLeg) {
-            actionCombo->setEnabled(true);
+            const auto index = selectedRouteIndex();
+            const auto action = index ? window.selectedFleetRouteProgramLegAction(*index) : std::nullopt;
+            actionCombo->setEnabled(action && !action->gateAllowOverload);
             updateCargoControls();
             destinationCombo->setEnabled(false);
             pickTargetButton->setEnabled(false);
-            appendButton->setEnabled(false);
         }
-        waypointGroup->setTitle(editor->editingLeg ? "Edit waypoint — Warp / On arrival" : "Add waypoint");
+        refreshSpeed();
+        waypointGroup->setTitle(editor->editingLeg ? "Edit waypoint — Speed / On arrival" : "Add waypoint");
     };
     QObject::connect(&window, &MainWindow::routeProgramContextChanged, panel, syncEditor);
     syncEditor(false);
@@ -819,25 +889,18 @@ void attachRouteProgramDock(MainWindow& window)
     QObject::connect(warpHelpButton, &QToolButton::clicked, panel, [&window] {
         QMessageBox::information(
             &window,
-            "Unsafe Warp overdrive",
+            "Fleet speed",
             "Every fleet has a base safe Warp rating set by the least tolerant fitted engine. "
             "Cloud density shifts safe Warp by up to one: down for conventional engines, up for scoops. "
             "You may still order any speed through Warp 10. Above the safe limit the selector turns red: "
             "fuel use rises sharply and hull damage accumulates on every turn spent moving. "
             "The exact damage rate is determined by the fitted engine; at 100% damage the fleet is immobilized. "
             "A friendly orbital shipyard repairs 20% damage per year. "
-            "The selector shows the local risk from the received position; actual movement resolves on End Turn.");
+            "The selector shows the local risk from the received position; actual movement resolves on End Turn. "
+            "Use Stargate is available past Warp 10 between owned orbital gates. It allows a jump outside the safe distance or mass. "
+            "The warning uses the current planned load. A jump that brings hull damage to 100% destroys the fleet.");
     });
 
-    const auto selectedRouteIndex = [&window, routeTree]() -> std::optional<std::size_t> {
-        if (routeTree->property("fleetId").toUInt() != window.selectedFleetForRouteProgram()) {
-            return std::nullopt;
-        }
-        const auto selected = routeTree->selectedItems();
-        if (selected.isEmpty()) return std::nullopt;
-        const auto row = routeTree->indexOfTopLevelItem(selected.front());
-        return row >= 0 ? std::optional<std::size_t>{static_cast<std::size_t>(row)} : std::nullopt;
-    };
     const auto syncRouteSelection = [=, &window] {
         const auto row = selectedRouteIndex();
         const auto rows = window.selectedFleetRouteProgramRows();
@@ -848,7 +911,8 @@ void attachRouteProgramDock(MainWindow& window)
                 editor->draftAction = actionFromControls(actionCombo, cargoCombo, reserveSpin, fuelReserveSpin, colonyPlan);
             }
             editor->editingLeg = true;
-            warpSelector->setValue(rows[*row].warp);
+            if (rows[*row].stargate) warpSelector->setGateAvailable(true, window.selectedFleetSuggestedWarpForRouteProgram());
+            warpSelector->setValue(rows[*row].stargate ? kRouteStargateSpeed : rows[*row].warp);
             if (const auto selected = window.selectedFleetRouteProgramLegAction(*row)) {
                 const QSignalBlocker actionBlocker(actionCombo);
                 const QSignalBlocker cargoBlocker(cargoCombo);
@@ -862,6 +926,8 @@ void attachRouteProgramDock(MainWindow& window)
             }
         } else if (editor->editingLeg) {
             editor->editingLeg = false;
+            if (editor->draftWarp == kRouteStargateSpeed)
+                warpSelector->setGateAvailable(true, window.selectedFleetSuggestedWarpForRouteProgram());
             warpSelector->setValue(editor->draftWarp);
             const QSignalBlocker actionBlocker(actionCombo);
             const QSignalBlocker cargoBlocker(cargoCombo);
@@ -911,6 +977,7 @@ void attachRouteProgramDock(MainWindow& window)
         [=, &window](int kind, std::uint32_t id) {
             leaveLegEditing();
             rebuildDestinationChoices(kind, id);
+            refreshSpeed();
             pickedTargetLabel->show();
             pickedTargetLabel->setText(QString("Target: <b>%1</b>")
                 .arg(window.routeProgramMapTargetName(kind, id).toHtmlEscaped()));
@@ -935,8 +1002,8 @@ void attachRouteProgramDock(MainWindow& window)
         const auto rows = window.selectedFleetRouteProgramRows();
         QString signature = QString::number(selectedFleet) + ':';
         for (const auto& row : rows) {
-            signature += QString("%1\x1f%2\x1f%3\x1f%4\x1f%5\x1f%6\x1f%7\x1f%8\x1e")
-                .arg(row.destination, row.arrivalAction).arg(row.warp).arg(row.active)
+            signature += QString("%1\x1f%2\x1f%3\x1f%4\x1f%5\x1f%6\x1f%7\x1f%8\x1f%9\x1e")
+                .arg(row.destination, row.arrivalAction).arg(row.warp).arg(row.active).arg(row.stargate)
                 .arg(row.eta, row.etaTooltip, row.fuel, row.fuelTooltip);
         }
         if (signature == *lastRouteSignature) return;
@@ -951,15 +1018,16 @@ void attachRouteProgramDock(MainWindow& window)
                 auto* item = new QTreeWidgetItem(routeTree, {
                     row.active ? QString("%1 ▶").arg(static_cast<qulonglong>(index + 1))
                                : QString::number(static_cast<qulonglong>(index + 1)),
-                    row.destination, QString("W%1").arg(row.warp), row.eta, row.fuel,
+                    row.destination, row.stargate ? QString("Use Stargate") : QString("W%1").arg(row.warp), row.eta, row.fuel,
                 });
                 item->setData(0, Qt::UserRole, row.arrivalAction);
                 item->setToolTip(0, row.active
-                    ? "Current route leg; edits replace the fleet program when delivered" : "Select to edit this leg's Warp");
+                    ? "Current route leg; edits replace the fleet program when delivered" : "Select to edit this leg's speed");
                 item->setToolTip(1, row.destination + "\nOn arrival: " + row.arrivalAction);
                 item->setToolTip(3, row.etaTooltip);
                 item->setToolTip(4, row.fuelTooltip);
-                if (row.warp > window.selectedFleetMaxWarpForRouteProgram()) item->setForeground(2, QColor("#ff8787"));
+                if (!row.stargate && row.warp > window.selectedFleetMaxWarpForRouteProgram())
+                    item->setForeground(2, QColor("#ff8787"));
 
             }
             if (previousRow >= 0 && !rows.empty()) routeTree->setCurrentItem(routeTree->topLevelItem(
@@ -974,9 +1042,10 @@ void attachRouteProgramDock(MainWindow& window)
     QObject::connect(&window, &MainWindow::routeProgramContextChanged, panel, refreshRouteTable);
     QObject::connect(warpSelector, &QProgressBar::valueChanged, panel,
         [=, &window](int warp) {
-            if (!editor->editingLeg) return;
-            if (const auto row = selectedRouteIndex())
-                window.setSelectedFleetRouteProgramLegWarp(*row, static_cast<std::uint8_t>(warp));
+            if (editor->editingLeg)
+                if (const auto row = selectedRouteIndex(); row
+                    && !window.setSelectedFleetRouteProgramLegWarp(*row, static_cast<std::uint8_t>(warp))) syncRouteSelection();
+            refreshSpeed();
         });
     refreshRouteTable();
     const auto appendCurrentTarget =
@@ -998,7 +1067,8 @@ void attachRouteProgramDock(MainWindow& window)
             // leg, including a quick right-click on the map. Do not leave
             // Colonize/Warp editing an unsent draft until the refresh timer.
             refreshRouteTable();
-            auto* added = routeTree->topLevelItem(routeTree->topLevelItemCount() - 1);
+            const bool separateArrival = warp == kRouteStargateSpeed && action.kind != FleetArrivalActionKind::None;
+            auto* added = routeTree->topLevelItem(routeTree->topLevelItemCount() - (separateArrival ? 2 : 1));
             if (!added) return;
             routeTree->setCurrentItem(added);
             routeTree->scrollToItem(added);
@@ -1060,17 +1130,11 @@ void attachRouteProgramDock(MainWindow& window)
     timer->setInterval(0);
     QObject::connect(timer, &QTimer::timeout, panel,
         [&window, routeTree, moveUpButton, moveDownButton, removeButton,
-            warpSelector, appendButton, clearButton, repeatCheck,
+            refreshSpeed, clearButton, repeatCheck,
             targetTypeCombo, targetFleetCombo,
-            destinationCombo, refreshRouteTable, editor, newWaypointButton, coordinateTarget,
+            refreshRouteTable, editor, newWaypointButton, coordinateTarget,
             lastTargets = std::vector<FleetId>{}]() mutable {
             const auto selectedFleet = window.selectedFleetForRouteProgram();
-            const auto maxWarp = window.selectedFleetMaxWarpForRouteProgram();
-
-            warpSelector->setSafeWarp(maxWarp);
-            warpSelector->setDamageRate(window.selectedFleetOverdriveDamageForRouteProgram(
-                static_cast<std::uint8_t>(warpSelector->value())));
-            warpSelector->setEnabled(selectedFleet != 0 && maxWarp > 0);
             const auto targets = window.availableFleetTargetsForRouteProgram();
             if (targets != lastTargets) {
                 const auto previous = static_cast<FleetId>(targetFleetCombo->currentData().toUInt());
@@ -1087,10 +1151,7 @@ void attachRouteProgramDock(MainWindow& window)
             const auto targetType = targetTypeCombo->currentData().toInt();
             const bool wantsFleetTarget = targetType == 1 || targetType == 2;
             targetFleetCombo->setEnabled(wantsFleetTarget && !targets.empty());
-            appendButton->setEnabled(selectedFleet != 0 && maxWarp > 0
-                && !editor->editingLeg
-                && destinationCombo->currentIndex() >= 0
-                && (!wantsFleetTarget || targetFleetCombo->currentIndex() >= 0));
+            refreshSpeed();
             clearButton->setEnabled(selectedFleet != 0);
             repeatCheck->setEnabled(selectedFleet != 0);
             {

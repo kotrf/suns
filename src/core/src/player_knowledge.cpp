@@ -402,9 +402,10 @@ void queue_player_report(
 {
     auto* player = mutable_player(state, recipient);
     if (!player) return;
-    // The new colony reports its founding itself; a dismantled silent colony
-    // ship is not a transmitter that can wake up and send a report later.
-    const auto source = observer ? observer : kind==PlayerReportKind::ColonyFounded ? FleetId{0} : fleet;
+    // The colony or source gate reports the event after the fleet is gone.
+    const bool fromColony = kind == PlayerReportKind::ColonyFounded
+        || (kind == PlayerReportKind::StargateTransitFailed && static_cast<std::int32_t>(quantity) < 0);
+    const auto source = observer ? observer : fromColony ? FleetId{0} : fleet;
     const auto deliveryTurn = dispatch_report_delivery_turn(state,recipient,sourcePosition,observationTurn,source);
     player->pendingPlayerReports.push_back({
         kind,
@@ -1042,7 +1043,10 @@ std::vector<GameEvent> deliver_due_player_reports(GameState& state)
             }
             apply_received_station_battle(player,report);
             if (report.kind == PlayerReportKind::ScientificData) apply_scientific_data(state, player, report, events);
+            const auto quantity = static_cast<std::int32_t>(report.quantity);
             auto severity = event_severity(report.kind);
+            if (quantity < 0 && report.kind == PlayerReportKind::StargateTransit) severity = GameEventSeverity::Warning;
+            if (quantity < 0 && report.kind == PlayerReportKind::StargateTransitFailed) severity = GameEventSeverity::Critical;
             if ((report.kind == PlayerReportKind::FleetScrapStatus || report.kind == PlayerReportKind::DecoyBroadcastStatus)
                 && report.quantity > 2) severity = GameEventSeverity::Warning;
             if (report.kind == PlayerReportKind::XenocrystalDepleted
@@ -1075,7 +1079,7 @@ std::vector<GameEvent> deliver_due_player_reports(GameState& state)
                         || report.kind == PlayerReportKind::ScientificData || report.kind == PlayerReportKind::EmissionDetected
                         || report.kind == PlayerReportKind::FleetFittingScanned
                     ? report.contactPosition : report.position,
-                static_cast<std::int32_t>(report.quantity),
+                quantity,
                 SurveyLevel::Detected,
                 report.researchField,
                 report.technologyLevel,

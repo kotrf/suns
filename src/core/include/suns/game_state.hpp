@@ -1652,6 +1652,8 @@ struct FleetArrivalAction {
     double reserveFuel{}; // SupplyOutpost: fuel delivery to a fleet target or a fixed outpost, in mg.
     PlanetId gateSource{}, gateDestination{}; // TransitStargate: approach source, then wait/retry locally.
     bool gateResonant{};
+    bool gateAllowOverload{};
+    bool gateHasArrivalWaypoint{}; // The editor split the original arrival action into the following waypoint.
     std::uint32_t mineralReserve{}, mineralMinimum{}; // LoadMinerals only, whole kt.
     TransportLineId transportLine{}; // UnloadTransportLine only.
     std::uint64_t transportRevision{};
@@ -1661,6 +1663,16 @@ struct FleetArrivalAction {
     UnknownObjectId recoveryTarget{}; // RecoverSample only; zero is a legacy coordinate-only attempt.
     bool operator==(const FleetArrivalAction&) const = default;
 };
+
+[[nodiscard]] constexpr bool stargate_action_valid(const FleetArrivalAction& action)
+{
+    if (action.kind != FleetArrivalActionKind::TransitStargate)
+        return !action.gateSource && !action.gateDestination && !action.gateResonant
+            && !action.gateAllowOverload && !action.gateHasArrivalWaypoint;
+    return action.gateSource && action.gateDestination && action.gateSource != action.gateDestination
+        && !(action.gateResonant && action.gateAllowOverload)
+        && (!action.gateHasArrivalWaypoint || action.gateAllowOverload);
+}
 
 [[nodiscard]] constexpr bool mineral_load_policy_valid(const FleetArrivalAction& a)
 {
